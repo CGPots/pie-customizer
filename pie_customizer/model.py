@@ -40,13 +40,20 @@ SLOT_POSITION_ITEMS = (
 
 KEYMAP_CONTEXT_ITEMS = (
     ("VIEW_3D", "3D View", "3D Viewport window"),
+    ("NODE_EDITOR", "Node Editor", "Node Editor shortcuts"),
+    (
+        "VIEW_3D_NODE_EDITOR",
+        "3D View + Node Editor",
+        "Use the same shortcut in the 3D View and Node Editor",
+    ),
     ("OBJECT_MODE", "Object Mode", "Object Mode shortcuts"),
     ("MESH", "Mesh Edit", "Mesh Edit Mode shortcuts"),
     ("WINDOW", "Window", "Global Blender window shortcuts"),
     ("IMAGE", "Image Editor", "Image Editor shortcuts"),
-    ("NODE_EDITOR", "Node Editor", "Node Editor shortcuts"),
     ("CUSTOM", "Custom", "Set a custom keymap name, space type, and region type"),
 )
+
+KEYMAP_CONTEXT_IDS = frozenset(item[0] for item in KEYMAP_CONTEXT_ITEMS)
 
 OPERATOR_CONTEXT_ITEMS = (
     ("INVOKE_DEFAULT", "Invoke", "Open the operator interface when available"),
@@ -60,6 +67,13 @@ KEYMAP_CONTEXTS = {
     "WINDOW": ("Window", "EMPTY", "WINDOW"),
     "IMAGE": ("Image", "IMAGE_EDITOR", "WINDOW"),
     "NODE_EDITOR": ("Node Editor", "NODE_EDITOR", "WINDOW"),
+}
+
+KEYMAP_CONTEXT_GROUPS = {
+    "VIEW_3D_NODE_EDITOR": (
+        KEYMAP_CONTEXTS["VIEW_3D"],
+        KEYMAP_CONTEXTS["NODE_EDITOR"],
+    ),
 }
 
 _ENUM_ITEM_CACHE = {}
@@ -152,6 +166,12 @@ class PC_PieSlot(bpy.types.PropertyGroup):
     enabled: BoolProperty(name="Enabled", description="Show this slot in the pie menu", default=False)  # type: ignore
     label: StringProperty(name="Label", description="Button text in the pie menu", default="")  # type: ignore
     icon: StringProperty(name="Icon", description="Built-in Blender icon name, such as MESH_CUBE", default="NONE")  # type: ignore
+    tool_icon: StringProperty(
+        name="Toolbar Icon",
+        description="Native Blender toolbar icon handle captured from a workspace tool",
+        default="",
+        options={"HIDDEN"},
+    )  # type: ignore
     slot_type: EnumProperty(name="Type", description="Action type for this slot", items=_slot_type_items, default=0)  # type: ignore
     command: StringProperty(name="Command", description="Operator, property, or menu identifier", default="")  # type: ignore
     context_space_type: StringProperty(

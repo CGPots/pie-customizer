@@ -377,8 +377,8 @@ ACTIONS = (
         "Voxel Remesh",
         "MOD_REMESH",
         "OPERATOR",
-        "object.voxel_remesh()",
-        "EXEC_DEFAULT",
+        "pie_customizer.voxel_remesh()",
+        "INVOKE_DEFAULT",
     ),
     CatalogAction(
         "sculpt_voxel_size",
@@ -396,7 +396,7 @@ ACTIONS = (
         "Dynamic Topology",
         "SCULPT_DYNTOPO",
         "OPERATOR",
-        "sculpt.dynamic_topology_toggle()",
+        "pie_customizer.dynamic_topology_toggle()",
         "EXEC_DEFAULT",
     ),
     CatalogAction(
@@ -406,8 +406,8 @@ ACTIONS = (
         "Symmetrize",
         "MOD_MIRROR",
         "OPERATOR",
-        "sculpt.symmetrize()",
-        "EXEC_DEFAULT",
+        "pie_customizer.symmetrize()",
+        "INVOKE_DEFAULT",
     ),
     CatalogAction(
         "sculpt_mask_fill",
@@ -881,6 +881,7 @@ def apply_action(slot, action: CatalogAction, language: str) -> None:
     slot.enabled = True
     slot.label = action_label(action, language)
     slot.icon = action.icon
+    slot.tool_icon = ""
     slot.slot_type = action.slot_type
     slot.command = action.command
     slot.operator_context = action.operator_context

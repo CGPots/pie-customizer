@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from types import CodeType
 from typing import Iterable
 
 from .command_catalog import SEARCH_ACTIONS
@@ -25,6 +27,15 @@ class BrowserAction:
     slot_type: str
     operator_context: str = "INVOKE_DEFAULT"
     search_terms: str = ""
+
+
+@dataclass(frozen=True)
+class _SearchFields:
+    label: str
+    item_id: str
+    operator_name: str
+    metadata: str
+    technical_ids: tuple[str, ...]
 
 
 GROUP_LABELS = {
@@ -133,6 +144,11 @@ GROUP_LABELS = {
         "mesh": "Операции с сеткой",
         "nla": "Нелинейная анимация",
         "node": "Ноды",
+        "node_compositor": "Ноды композитинга",
+        "node_geometry": "Геометрические ноды",
+        "node_shader": "Шейдерные ноды",
+        "node_shared": "Общие ноды",
+        "node_texture": "Текстурные ноды",
         "object": "Действия с объектами",
         "octane": "OctaneRender",
         "octane_render_aov": "OctaneRender: Каналы вывода",
@@ -263,6 +279,11 @@ GROUP_LABELS = {
         "kitcad": "KitCAD",
         "magicsdf": "MagicSDF",
         "nla": "Nonlinear Animation",
+        "node_compositor": "Compositor Nodes",
+        "node_geometry": "Geometry Nodes",
+        "node_shader": "Shader Nodes",
+        "node_shared": "Shared Nodes",
+        "node_texture": "Texture Nodes",
         "pie_customizer": "Pie Customizer",
         "ptcache": "Simulation Cache",
         "rigidbody": "Rigid Body Physics",
@@ -435,6 +456,11 @@ GROUP_ICONS = {
     "mesh": "MESH_DATA",
     "nla": "NLA",
     "node": "NODETREE",
+    "node_compositor": "NODE_COMPOSITING",
+    "node_geometry": "GEOMETRY_NODES",
+    "node_shader": "NODE_MATERIAL",
+    "node_shared": "NODETREE",
+    "node_texture": "TEXTURE_DATA",
     "object": "OBJECT_DATA",
     "octane": "RENDER_STILL",
     "octane_render_aov": "RENDERLAYERS",
@@ -607,7 +633,65 @@ PAINT_GROUPS = {
     "palette",
 }
 
-NODE_GROUPS = {"node"}
+NODE_GROUPS = {
+    "node",
+    "node_compositor",
+    "node_geometry",
+    "node_shader",
+    "node_shared",
+    "node_texture",
+}
+
+_NODE_MENU_MODULE_GROUPS = (
+    ("bl_ui.node_add_menu", "node_shared"),
+    ("bl_ui.node_add_menu_geometry", "node_geometry"),
+    ("bl_ui.node_add_menu_shader", "node_shader"),
+    ("bl_ui.node_add_menu_compositor", "node_compositor"),
+    ("bl_ui.node_add_menu_texture", "node_texture"),
+)
+
+_NODE_ZONE_SPECS = (
+    (
+        "simulation_zone",
+        "Simulation Zone",
+        "Зона симуляции",
+        "GeometryNodeSimulationInput",
+        "GeometryNodeSimulationOutput",
+        True,
+        "node_geometry",
+        "node.add_simulation_zone",
+    ),
+    (
+        "repeat_zone",
+        "Repeat Zone",
+        "Зона повтора",
+        "GeometryNodeRepeatInput",
+        "GeometryNodeRepeatOutput",
+        True,
+        "node_geometry",
+        "node.add_repeat_zone",
+    ),
+    (
+        "foreach_geometry_element_zone",
+        "For Each Element Zone",
+        "Зона для каждого элемента",
+        "GeometryNodeForeachGeometryElementInput",
+        "GeometryNodeForeachGeometryElementOutput",
+        False,
+        "node_geometry",
+        "node.add_foreach_geometry_element_zone",
+    ),
+    (
+        "closure_zone",
+        "Closure Zone",
+        "Зона замыкания",
+        "NodeClosureInput",
+        "NodeClosureOutput",
+        False,
+        "node_shared",
+        "node.add_closure_zone",
+    ),
+)
 
 SCULPT_BRUSH_ASSET_GROUPS = {
     "sculpt_brushes_curves",
@@ -738,7 +822,11 @@ def operator_group_items(language: str) -> tuple[tuple[str, str, str], ...]:
     groups = sorted(
         {
             canonical_operator_group(action.group)
-            for action in discover_operator_actions() + discover_brush_asset_actions()
+            for action in (
+                discover_operator_actions()
+                + discover_brush_asset_actions()
+                + discover_node_actions()
+            )
         },
         key=lambda item: group_label(item, language),
     )
@@ -783,6 +871,254 @@ def operator_is_catalog_safe(operator_id: str, operator=None) -> bool:
 
 def discover_operator_actions() -> tuple[BrowserAction, ...]:
     return _discover_operator_actions(_enabled_addon_signature())
+
+
+def discover_node_actions() -> tuple[BrowserAction, ...]:
+    """Return version-aware actions for Blender's built-in Shift+A node menus."""
+
+    return _discover_node_actions(_node_discovery_signature())
+
+
+def _node_discovery_signature() -> tuple:
+    try:
+        import bpy
+
+        view = bpy.context.preferences.view
+        return (
+            tuple(bpy.app.version[:3]),
+            view.language,
+            bool(view.use_translate_interface),
+        )
+    except Exception:
+        return ()
+
+
+def _iter_code_strings(code: CodeType):
+    for constant in code.co_consts:
+        if isinstance(constant, str):
+            yield constant
+        elif isinstance(constant, CodeType):
+            yield from _iter_code_strings(constant)
+        elif isinstance(constant, (tuple, list, set, frozenset)):
+            yield from _iter_nested_strings(constant)
+
+
+def _iter_nested_strings(values):
+    for value in values:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, (tuple, list, set, frozenset)):
+            yield from _iter_nested_strings(value)
+
+
+def _module_code_strings(module) -> set[str]:
+    strings = set()
+    for value in vars(module).values():
+        candidates = vars(value).values() if isinstance(value, type) else (value,)
+        for candidate in candidates:
+            if isinstance(candidate, (classmethod, staticmethod)):
+                candidate = candidate.__func__
+            code = getattr(candidate, "__code__", None)
+            if isinstance(code, CodeType):
+                strings.update(_iter_code_strings(code))
+    return strings
+
+
+def _operator_rna(operator_id: str):
+    try:
+        import bpy
+
+        module_name, operator_name = operator_id.split(".", 1)
+        operator = getattr(getattr(bpy.ops, module_name), operator_name)
+        return operator.get_rna_type()
+    except Exception:
+        return None
+
+
+def _translated_node_label(rna) -> str:
+    label = getattr(rna, "name", "") or getattr(rna, "identifier", "")
+    try:
+        import bpy
+
+        return bpy.app.translations.pgettext_iface(
+            label,
+            getattr(rna, "translation_context", "*"),
+        )
+    except Exception:
+        return label
+
+
+def _node_group_for_sources(groups: set[str]) -> str:
+    if len(groups) == 1:
+        return next(iter(groups))
+    return "node_shared"
+
+
+def _node_type_is_registered(node_type_id: str) -> bool:
+    try:
+        import bpy
+
+        node_type = getattr(bpy.types, node_type_id, None)
+        return bool(
+            bpy.types.Node.bl_rna_get_subclass(node_type_id)
+            and node_type is not None
+            and node_type.is_registered_node_type()
+        )
+    except Exception:
+        return False
+
+
+def _node_signature_language(signature: tuple) -> str:
+    language = str(signature[1] if len(signature) > 1 else "").lower()
+    translate_interface = bool(signature[2]) if len(signature) > 2 else False
+    return "RU" if translate_interface and language.startswith("ru") else "EN"
+
+
+@lru_cache(maxsize=4)
+def _discover_node_actions(_signature: tuple) -> tuple[BrowserAction, ...]:
+    try:
+        import bpy
+    except ModuleNotFoundError:
+        return ()
+
+    source_groups: dict[str, set[str]] = {}
+    for module_name, group in _NODE_MENU_MODULE_GROUPS:
+        try:
+            module = importlib.import_module(module_name)
+        except (ImportError, ModuleNotFoundError):
+            continue
+        for candidate in _module_code_strings(module):
+            try:
+                rna = bpy.types.Node.bl_rna_get_subclass(candidate)
+                node_type = getattr(bpy.types, candidate, None)
+                registered = bool(
+                    node_type is not None
+                    and node_type.is_registered_node_type()
+                )
+            except Exception:
+                rna = None
+                registered = False
+            if rna is None or not registered:
+                continue
+            source_groups.setdefault(candidate, set()).add(group)
+
+    actions = []
+    zone_node_types = set()
+    unified_zone_operator = _operator_rna("node.add_zone") is not None
+    for (
+        action_id,
+        label_en,
+        label_ru,
+        input_node_type,
+        output_node_type,
+        add_default_geometry_link,
+        group,
+        legacy_operator_id,
+    ) in _NODE_ZONE_SPECS:
+        if not all(
+            _node_type_is_registered(node_type_id)
+            for node_type_id in (input_node_type, output_node_type)
+        ):
+            continue
+        operator_id = "node.add_zone" if unified_zone_operator else legacy_operator_id
+        if _operator_rna(operator_id) is None:
+            continue
+        zone_node_types.update((input_node_type, output_node_type))
+        if unified_zone_operator:
+            command = format_operator_command(
+                operator_id,
+                {
+                    "input_node_type": input_node_type,
+                    "output_node_type": output_node_type,
+                    "add_default_geometry_link": add_default_geometry_link,
+                    "use_transform": True,
+                },
+            )
+        else:
+            command = format_operator_command(operator_id, {"use_transform": True})
+        language = _node_signature_language(_signature)
+        label = label_ru if language == "RU" else label_en
+        actions.append(
+            BrowserAction(
+                token=f"NODE_ZONE:{action_id}",
+                kind="NODE_TYPE",
+                item_id=f"node_zone.{action_id}",
+                group=group,
+                label=label,
+                description=(
+                    f"Добавить {label_ru.lower()} из меню Shift+A"
+                    if language == "RU"
+                    else f"Add {label_en} from the Shift+A menu"
+                ),
+                command=command,
+                icon="NODETREE",
+                slot_type="OPERATOR",
+                search_terms=(
+                    f"{label_en} {label_ru} {action_id} {input_node_type} "
+                    f"{output_node_type} Shift+A"
+                ),
+            )
+        )
+
+    for node_type_id, groups in source_groups.items():
+        if node_type_id in zone_node_types:
+            continue
+        rna = bpy.types.Node.bl_rna_get_subclass(node_type_id)
+        label = _translated_node_label(rna)
+        description = getattr(rna, "description", "") or node_type_id
+        group = _node_group_for_sources(groups)
+        actions.append(
+            BrowserAction(
+                token=f"NODE_TYPE:{node_type_id}",
+                kind="NODE_TYPE",
+                item_id=node_type_id,
+                group=group,
+                label=label,
+                description=description,
+                command=format_operator_command(
+                    "node.add_node",
+                    {"type": node_type_id, "use_transform": True},
+                ),
+                icon="NODETREE",
+                slot_type="OPERATOR",
+                search_terms=(
+                    f"{node_type_id} {getattr(rna, 'name', '')} {description} "
+                    f"{group_label(group, 'EN')} {group_label(group, 'RU')} "
+                    "node nodes нода ноды Shift+A"
+                ),
+            )
+        )
+
+    for operator_id, action_id, label_en, label_ru, group in (
+        ("node.add_empty_group", "new_group", "New Group", "Новая группа", "node_shared"),
+        ("node.add_typed_bundle", "typed_bundle", "Typed Bundle", "Типизированный набор", "node_shared"),
+    ):
+        if _operator_rna(operator_id) is None:
+            continue
+        language = _node_signature_language(_signature)
+        label = label_ru if language == "RU" else label_en
+        actions.append(
+            BrowserAction(
+                token=f"NODE_SPECIAL:{action_id}",
+                kind="NODE_TYPE",
+                item_id=f"node_special.{action_id}",
+                group=group,
+                label=label,
+                description=(
+                    f"Добавить «{label_ru}» из меню Shift+A"
+                    if language == "RU"
+                    else f"Add {label_en} from the Shift+A menu"
+                ),
+                command=format_operator_command(operator_id, {"use_transform": True}),
+                icon="NODETREE",
+                slot_type="OPERATOR",
+                search_terms=f"{label_en} {label_ru} {action_id} Shift+A",
+            )
+        )
+
+    return tuple(
+        sorted(actions, key=lambda action: (action.label.casefold(), action.item_id))
+    )
 
 
 def _enabled_addon_signature() -> tuple[str, ...]:
@@ -843,6 +1179,12 @@ def legacy_brush_tool_id(brush_name: str) -> str:
     """Return the workspace tool id used by Blender 4.2 for a brush."""
 
     return f"builtin_brush.{brush_name}"
+
+
+def brush_catalog_action_icon(group: str) -> str:
+    """Use one consistent mode icon for sculpt brushes and brush data for paint."""
+
+    return "SCULPTMODE_HLT" if group.startswith("sculpt_brushes") else "BRUSH_DATA"
 
 
 def discover_brush_asset_actions() -> tuple[BrowserAction, ...]:
@@ -978,7 +1320,7 @@ def _discover_brush_asset_actions(_signature: tuple) -> tuple[BrowserAction, ...
                             "relative_asset_identifier": relative_identifier,
                         },
                     ),
-                    icon="BRUSH_DATA",
+                    icon=brush_catalog_action_icon(group),
                     slot_type="OPERATOR",
                     operator_context="EXEC_DEFAULT",
                     search_terms=(
@@ -1009,7 +1351,7 @@ def _legacy_brush_actions(entries: tuple) -> tuple[BrowserAction, ...]:
                     "wm.tool_set_by_id",
                     {"name": tool_id},
                 ),
-                icon="BRUSH_DATA",
+                icon=brush_catalog_action_icon(group),
                 slot_type="OPERATOR",
                 operator_context="EXEC_DEFAULT",
                 search_terms=(
@@ -1195,9 +1537,16 @@ def filter_actions(
     recent_item_ids: Iterable[str] = (),
     fuzzy_fallback: bool = False,
     fuzzy_min_results: int = CATALOG_PAGE_SIZE,
+    preserve_source_order: bool = False,
+    diversify_labels: bool = False,
+    short_query_limit: int = 0,
 ) -> tuple[BrowserAction, ...]:
     normalized_query = _normalize_search_text(query)
     words = tuple(normalized_query.split())
+    technical_query = _technical_search_query(query)
+    compact_query_length = len(_compact_search_text(normalized_query))
+    is_short_query = not technical_query and compact_query_length < 3
+    allow_broad_matches = not is_short_query
     favorite_token_set = frozenset(favorite_tokens)
     recent_item_id_set = frozenset(recent_item_ids)
     direct_matches = []
@@ -1206,12 +1555,20 @@ def filter_actions(
     for index, action in enumerate(actions):
         if selected_group != "ALL" and canonical_operator_group(action.group) != selected_group:
             continue
-        match_rank = _direct_match_rank(action, normalized_query, words)
+        match_rank = _direct_match_rank(
+            action,
+            normalized_query,
+            words,
+            technical_query=technical_query,
+            allow_broad_matches=allow_broad_matches,
+        )
         if words and match_rank is None:
             fuzzy_candidates.append((index, action))
             continue
         score = (
-            _search_score(
+            (match_rank or 0,)
+            if rank_matches and words and preserve_source_order
+            else _search_score(
                 action,
                 match_rank or 0,
                 context_mode,
@@ -1239,7 +1596,7 @@ def filter_actions(
                 continue
             ranking = _search_score(
                 action,
-                7,
+                9,
                 context_mode,
                 favorite_token_set,
                 recent_item_id_set,
@@ -1249,9 +1606,15 @@ def filter_actions(
         missing = max(0, fuzzy_min_results - len(direct_matches))
         direct_matches.extend(fuzzy_matches[:missing])
 
+    if rank_matches and words and diversify_labels:
+        direct_matches = _diversify_action_labels(direct_matches)
+    if is_short_query and short_query_limit > 0:
+        direct_matches = direct_matches[:short_query_limit]
+
     return tuple(item[2] for item in direct_matches)
 
 
+@lru_cache(maxsize=32768)
 def _normalize_search_text(value: str) -> str:
     return " ".join(re.sub(r"[_./:-]+", " ", value.casefold()).split())
 
@@ -1264,30 +1627,125 @@ def _direct_match_rank(
     action: BrowserAction,
     query: str,
     words: tuple[str, ...],
+    *,
+    technical_query: str = "",
+    allow_broad_matches: bool = True,
 ) -> int | None:
     if not words:
         return 0
 
-    label = _normalize_search_text(action.label)
-    item_id = _normalize_search_text(action.item_id)
-    operator_name = _normalize_search_text(action.item_id.rsplit(".", 1)[-1])
-    metadata = _normalize_search_text(f"{action.description} {action.search_terms}")
+    fields = _search_fields(action)
+    label = fields.label
+    item_id = fields.item_id
+    operator_name = fields.operator_name
+    metadata = fields.metadata
 
-    if label == query:
+    if technical_query and technical_query in fields.technical_ids:
         return 0
-    if label.startswith(query):
+    if technical_query and any(
+        technical_id.startswith(technical_query)
+        for technical_id in fields.technical_ids
+    ):
         return 1
+    visible_rank_offset = 2 if technical_query else 0
+    if label == query:
+        return visible_rank_offset
+    if label.startswith(query):
+        return visible_rank_offset + 1
     if all(word in label for word in words):
-        return 2
+        return visible_rank_offset + 2
     if operator_name == query:
-        return 3
+        return visible_rank_offset + 3
     if operator_name.startswith(query):
-        return 4
+        return visible_rank_offset + 4
+    if not allow_broad_matches:
+        return None
     if all(word in item_id for word in words):
-        return 5
+        return 7
     if all(word in f"{label} {item_id} {metadata}" for word in words):
-        return 6
+        return 8
     return None
+
+
+def search_match_kind(action: BrowserAction, query: str) -> str:
+    """Describe weak matches so the command browser can explain its results."""
+
+    normalized_query = _normalize_search_text(query)
+    words = tuple(normalized_query.split())
+    if not words:
+        return ""
+    technical_query = _technical_search_query(query)
+    match_rank = _direct_match_rank(
+        action,
+        normalized_query,
+        words,
+        technical_query=technical_query,
+        allow_broad_matches=(
+            bool(technical_query)
+            or len(_compact_search_text(normalized_query)) >= 3
+        ),
+    )
+    if match_rank == 8:
+        return "DETAILS"
+    if match_rank is None and _fuzzy_match_score(action, normalized_query) is not None:
+        return "FUZZY"
+    return ""
+
+
+def prepare_search_actions(actions: Iterable[BrowserAction]) -> None:
+    """Warm the normalized search index before the user starts typing."""
+
+    for action in actions:
+        _search_fields(action)
+
+
+def _technical_search_query(query: str) -> str:
+    technical_query = "".join(query.casefold().split())
+    if technical_query.startswith("bpy.ops."):
+        technical_query = technical_query[len("bpy.ops.") :]
+    if not re.fullmatch(r"[a-z_]\w*\.(?:[a-z_]\w*)?", technical_query):
+        return ""
+    return technical_query
+
+
+@lru_cache(maxsize=16384)
+def _search_fields(action: BrowserAction) -> _SearchFields:
+    technical_ids = []
+    for candidate in (
+        action.item_id,
+        action.command.partition("(")[0].strip(),
+    ):
+        normalized = candidate.casefold()
+        if re.fullmatch(r"[a-z_]\w*\.[a-z_]\w*", normalized):
+            if normalized not in technical_ids:
+                technical_ids.append(normalized)
+    return _SearchFields(
+        label=_normalize_search_text(action.label),
+        item_id=_normalize_search_text(action.item_id),
+        operator_name=_normalize_search_text(action.item_id.rsplit(".", 1)[-1]),
+        metadata=_normalize_search_text(
+            f"{action.description} {action.search_terms}"
+        ),
+        technical_ids=tuple(technical_ids),
+    )
+
+
+def _diversify_action_labels(
+    matches: list[tuple],
+    maximum_occurrences: int = 2,
+) -> list[tuple]:
+    visible = []
+    deferred = []
+    label_counts = {}
+    for match in matches:
+        label = match[2].label.casefold()
+        count = label_counts.get(label, 0) + 1
+        label_counts[label] = count
+        if count > maximum_occurrences:
+            deferred.append(match)
+        else:
+            visible.append(match)
+    return visible + deferred
 
 
 def _search_score(
@@ -1333,10 +1791,10 @@ def _fuzzy_match_score(
 ) -> tuple[int, int, int] | None:
     compact_query = _compact_search_text(query)
     best = None
-    for field_priority, value in enumerate(
-        (action.label, action.item_id.rsplit(".", 1)[-1])
+    fields = _search_fields(action)
+    for field_priority, normalized in enumerate(
+        (fields.label, fields.operator_name)
     ):
-        normalized = _normalize_search_text(value)
         tokens = normalized.split()
         initials = "".join(token[0] for token in tokens if token)
         compact_value = _compact_search_text(normalized)
@@ -1369,6 +1827,8 @@ def _subsequence_metrics(needle: str, haystack: str) -> tuple[int, int] | None:
 
 
 def broad_category_for_action(action: BrowserAction) -> str:
+    if action.kind == "NODE_TYPE":
+        return "NODES"
     curated_category = _CURATED_CATEGORY_BY_ID.get(action.item_id)
     if curated_category:
         return curated_category
@@ -1508,3 +1968,4 @@ def refresh_discovery() -> None:
     _discover_operator_actions.cache_clear()
     _discover_brush_asset_actions.cache_clear()
     discover_menu_actions.cache_clear()
+    _search_fields.cache_clear()

@@ -11,7 +11,11 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from . import command_catalog, runtime
 from .action_parser import parse_operator_command, parse_property_command
-from .discovery import format_operator_command, operator_identifier_to_id
+from .discovery import (
+    discover_brush_asset_actions,
+    format_operator_command,
+    operator_identifier_to_id,
+)
 from .localization import t
 from .model import SLOT_POSITION_ITEMS
 from .quick_add_data import (
@@ -35,6 +39,8 @@ _CATALOG_ICON_BY_COMMAND = {
 }
 _context_menu_registered = False
 _view3d_context_menu_types = []
+_node_context_menu_types = []
+_sculpt_context_panel_types = []
 
 _VIEW3D_CONTEXT_MENU_NAMES = (
     "VIEW3D_MT_object_context_menu",
@@ -50,6 +56,12 @@ _VIEW3D_CONTEXT_MENU_NAMES = (
     "VIEW3D_MT_gpencil_edit_context_menu",
     "VIEW3D_MT_greasepencil_edit_context_menu",
 )
+_NODE_CONTEXT_MENU_NAMES = (
+    "NODE_MT_context_menu",
+)
+_SCULPT_CONTEXT_PANEL_NAMES = (
+    "VIEW3D_PT_sculpt_context_menu",
+)
 
 _DIRECTION_GRID = (
     ("4", "3", "5"),
@@ -59,6 +71,16 @@ _DIRECTION_GRID = (
 _TRANSFORM_ORIENTATION_PROPERTY_PATH = (
     "context.scene.transform_orientation_slots[0].type"
 )
+_SUPPORTED_ARRAY_PROPERTY_PATHS = {
+    "context.object.data.radial_symmetry",
+    "context.tool_settings.sculpt.radial_symmetry",
+    "context.tool_settings.sculpt.tile_offset",
+}
+_SUPPORTED_ACTIVE_OBJECT_PROPERTY_PATHS = {
+    f"context.{object_path}.use_mesh_mirror_{axis}"
+    for object_path in ("object", "active_object")
+    for axis in ("x", "y", "z")
+}
 _SUPPORTED_ENUM_FLAG_PROPERTIES = {
     "snap_elements",
     "snap_elements_base",
@@ -118,6 +140,39 @@ def _quick_add_property_value_updated(self, _context):
         self.slot_icon = suggestion
 
 
+def _default_suggested_icon(source_action_type: str, source_space_type: str) -> str:
+    if source_action_type == "PROPERTY":
+        return runtime.safe_icon("RNA")
+    if source_space_type == "NODE_EDITOR":
+        return runtime.safe_icon("NODETREE")
+    return runtime.safe_icon("PLAY")
+
+
+def _operator_suggested_icon(
+    command: str,
+    source_space_type: str,
+    source_context_mode: str = "",
+) -> str:
+    try:
+        parsed = parse_operator_command(command)
+        if parsed.operator_id == "pie_customizer.activate_sculpt_brush_profile":
+            return runtime.safe_icon("SCULPTMODE_HLT")
+    except (AttributeError, TypeError, ValueError):
+        pass
+    brush_icon = runtime.brush_action_icon_from_command(command, source_context_mode)
+    if brush_icon:
+        return runtime.safe_icon(brush_icon)
+    toolbar_metadata = runtime.toolbar_tool_metadata_from_command(
+        command,
+        source_space_type,
+        context_mode=source_context_mode,
+    )
+    toolbar_icon = runtime.toolbar_tool_fallback_icon(toolbar_metadata)
+    if toolbar_icon:
+        return toolbar_icon
+    return _default_suggested_icon("OPERATOR", source_space_type)
+
+
 def capture_button_operator(context):
     """Return safe operator metadata for the button under the cursor."""
 
@@ -156,13 +211,30 @@ def capture_button_operator(context):
             # A partially captured command is less trustworthy than no menu entry.
             return None
 
-    label = getattr(rna, "name", "") or operator_id
-    return {
+    source_space_type = context_space_type(context)
+    toolbar_metadata = runtime.toolbar_tool_metadata(
+        operator_id,
+        kwargs,
+        source_space_type or "VIEW_3D",
+        context,
+        getattr(context, "mode", ""),
+    )
+    label = (
+        runtime.node_type_label(operator_id, kwargs)
+        or runtime.brush_action_label(operator_id, kwargs)
+        or (toolbar_metadata or {}).get("label", "")
+        or getattr(rna, "name", "")
+        or operator_id
+    )
+    captured = {
         "operator_id": operator_id,
         "label": label,
         "command": format_operator_command(operator_id, kwargs),
-        "space_type": context_space_type(context),
+        "space_type": source_space_type,
     }
+    if toolbar_metadata is not None:
+        captured["tool_icon"] = toolbar_metadata.get("icon", "")
+    return captured
 
 
 def capture_button_property(context):
@@ -186,12 +258,21 @@ def capture_button_property(context):
     owner_path = supported_property_owner_path(context, owner)
     if not owner_path:
         return None
+    property_path = f"{owner_path}.{property_id}"
+    if owner_path in {"context.object", "context.active_object"} and (
+        property_path not in _SUPPORTED_ACTIVE_OBJECT_PROPERTY_PATHS
+    ):
+        return None
 
     try:
         instance_readonly = owner.is_property_readonly(property_id)
     except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
         instance_readonly = False
-    if instance_readonly or is_array or property_type not in {"BOOLEAN", "INT", "FLOAT", "ENUM"}:
+    if instance_readonly or property_type not in {"BOOLEAN", "INT", "FLOAT", "ENUM"}:
+        return None
+    if is_array and property_type == "ENUM":
+        return None
+    if is_array and property_path not in _SUPPORTED_ARRAY_PROPERTY_PATHS:
         return None
 
     try:
@@ -231,12 +312,69 @@ def capture_button_property(context):
     label = getattr(descriptor, "name", "") or property_id.replace("_", " ").title()
     return {
         "label": label,
-        "path": f"{owner_path}.{property_id}",
-        "property_type": property_type,
+        "path": property_path,
+        "property_type": f"{property_type}_ARRAY" if is_array else property_type,
         "value_json": json.dumps(_json_compatible(value), ensure_ascii=True),
         "enum_items_json": json.dumps(enum_items, ensure_ascii=True),
         "is_enum_flag": is_enum_flag,
         "space_type": context_space_type(context),
+    }
+
+
+def _active_sculpt_brush_action(context):
+    paint = getattr(getattr(context, "tool_settings", None), "sculpt", None)
+    brush = getattr(paint, "brush", None)
+    brush_name = getattr(brush, "name", "").strip()
+    if not brush_name:
+        return None
+
+    candidates = tuple(
+        action
+        for action in discover_brush_asset_actions()
+        if action.group.startswith("sculpt_brushes")
+        and action.label.strip().casefold() == brush_name.casefold()
+    )
+    if not candidates:
+        return None
+    library_name = getattr(getattr(brush, "library", None), "name", "")
+    if library_name:
+        for action in candidates:
+            try:
+                parsed = parse_operator_command(action.command)
+            except (AttributeError, TypeError, ValueError):
+                continue
+            relative_identifier = parsed.kwargs.get("relative_asset_identifier", "")
+            if f"/{library_name}/Brush/" in f"/{relative_identifier}":
+                return action
+    return candidates[0]
+
+
+def active_sculpt_brush_profile(context):
+    """Build the Quick Add metadata for the current Sculpt brush and settings."""
+
+    action = _active_sculpt_brush_action(context)
+    if action is None:
+        return None
+    settings = runtime.capture_sculpt_brush_settings(context)
+    settings_json = json.dumps(
+        settings,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    command = format_operator_command(
+        "pie_customizer.activate_sculpt_brush_profile",
+        {
+            "brush_name": action.label,
+            "activation_command": action.command,
+            "settings_json": settings_json,
+        },
+    )
+    return {
+        "label": action.label,
+        "command": command,
+        "details": runtime.sculpt_brush_settings_summary(settings),
+        "settings": settings,
     }
 
 
@@ -258,6 +396,8 @@ def draw_button_context_menu(self, context):
         add.source_label = operator["label"]
         add.source_command = operator["command"]
         add.source_space_type = operator["space_type"]
+        add.source_context_mode = getattr(context, "mode", "")
+        add.source_tool_icon = operator.get("tool_icon", "")
         return
 
     add.source_action_type = "PROPERTY"
@@ -270,8 +410,30 @@ def draw_button_context_menu(self, context):
     add.source_space_type = property_data["space_type"]
 
 
+def _draw_open_preferences_entry(layout, context):
+    layout.separator()
+    layout.operator(
+        "pie_customizer.open_preferences",
+        text=t(runtime.get_preferences(context), "open_settings"),
+        icon="PREFERENCES",
+    )
+
+
 def draw_view3d_context_menu(self, context):
+    _draw_open_preferences_entry(self.layout, context)
+
+
+def draw_node_context_menu(self, context):
+    _draw_open_preferences_entry(self.layout, context)
+
+
+def draw_sculpt_context_menu(self, context):
     self.layout.separator()
+    self.layout.operator(
+        "pie_customizer.quick_add_active_sculpt_brush",
+        text=t(runtime.get_preferences(context), "quick_add_sculpt_brush"),
+        icon="SCULPTMODE_HLT",
+    )
     self.layout.operator(
         "pie_customizer.open_preferences",
         text=t(runtime.get_preferences(context), "open_settings"),
@@ -291,6 +453,20 @@ def register_context_menu():
             continue
         menu_type.append(draw_view3d_context_menu)
         _view3d_context_menu_types.append(menu_type)
+    _node_context_menu_types.clear()
+    for menu_name in _NODE_CONTEXT_MENU_NAMES:
+        menu_type = getattr(bpy.types, menu_name, None)
+        if menu_type is None:
+            continue
+        menu_type.append(draw_node_context_menu)
+        _node_context_menu_types.append(menu_type)
+    _sculpt_context_panel_types.clear()
+    for panel_name in _SCULPT_CONTEXT_PANEL_NAMES:
+        panel_type = getattr(bpy.types, panel_name, None)
+        if panel_type is None:
+            continue
+        panel_type.append(draw_sculpt_context_menu)
+        _sculpt_context_panel_types.append(panel_type)
     _context_menu_registered = True
 
 
@@ -308,6 +484,18 @@ def unregister_context_menu():
         except (AttributeError, RuntimeError, ValueError):
             pass
     _view3d_context_menu_types.clear()
+    for menu_type in reversed(_node_context_menu_types):
+        try:
+            menu_type.remove(draw_node_context_menu)
+        except (AttributeError, RuntimeError, ValueError):
+            pass
+    _node_context_menu_types.clear()
+    for panel_type in reversed(_sculpt_context_panel_types):
+        try:
+            panel_type.remove(draw_sculpt_context_menu)
+        except (AttributeError, RuntimeError, ValueError):
+            pass
+    _sculpt_context_panel_types.clear()
     _context_menu_registered = False
 
 
@@ -404,6 +592,45 @@ class PC_OT_OpenPreferences(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class PC_OT_QuickAddActiveSculptBrush(bpy.types.Operator):
+    bl_idname = "pie_customizer.quick_add_active_sculpt_brush"
+    bl_label = "Add Current Sculpt Brush to Pie Customizer"
+    bl_description = "Add the current Sculpt brush and its visible RMB settings to a pie menu"
+
+    @classmethod
+    def poll(cls, context):
+        paint = getattr(getattr(context, "tool_settings", None), "sculpt", None)
+        return "SCULPT" in getattr(context, "mode", "") and getattr(
+            paint,
+            "brush",
+            None,
+        ) is not None
+
+    def invoke(self, context, _event):
+        try:
+            profile = active_sculpt_brush_profile(context)
+        except Exception as exc:
+            LOGGER.exception("Could not capture current Sculpt brush")
+            self.report({"ERROR"}, f"Pie Customizer: {exc}")
+            return {"CANCELLED"}
+        if profile is None:
+            self.report(
+                {"ERROR"},
+                t(runtime.get_preferences(context), "sculpt_brush_unavailable"),
+            )
+            return {"CANCELLED"}
+        return bpy.ops.pie_customizer.quick_add_operator(
+            "INVOKE_DEFAULT",
+            source_action_type="OPERATOR",
+            source_operator_id="pie_customizer.activate_sculpt_brush_profile",
+            source_label=profile["label"],
+            source_command=profile["command"],
+            source_space_type="VIEW_3D",
+            source_context_mode=getattr(context, "mode", "SCULPT"),
+            source_details=profile["details"],
+        )
+
+
 class PC_OT_QuickAddOperator(bpy.types.Operator):
     bl_idname = "pie_customizer.quick_add_operator"
     bl_label = "Add to Pie Customizer"
@@ -426,6 +653,9 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
     source_property_items_json: StringProperty(options={"HIDDEN"})  # type: ignore
     source_property_is_enum_flag: BoolProperty(options={"HIDDEN"})  # type: ignore
     source_space_type: StringProperty(options={"HIDDEN"})  # type: ignore
+    source_context_mode: StringProperty(options={"HIDDEN"})  # type: ignore
+    source_tool_icon: StringProperty(options={"HIDDEN"})  # type: ignore
+    source_details: StringProperty(options={"HIDDEN"})  # type: ignore
     property_bool_mode: EnumProperty(
         name="Behavior",
         items=(
@@ -488,9 +718,19 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
         else:
             layout.label(
                 text=self.source_label or self.source_operator_id,
-                icon=runtime.safe_icon(self.slot_icon),
+                **runtime.icon_draw_kwargs(
+                    self.slot_icon,
+                    (
+                        self.source_tool_icon
+                        if runtime.safe_icon(self.slot_icon)
+                        == runtime.safe_icon(self.suggested_icon)
+                        else ""
+                    ),
+                ),
             )
             layout.label(text=self.source_operator_id)
+            if self.source_details:
+                layout.label(text=self.source_details, icon="PRESET")
         layout.separator()
         layout.prop(self, "menu_uid")
         if self.menu_uid == NEW_MENU_ID:
@@ -651,11 +891,19 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             slot,
             label=action_label,
             icon=runtime.safe_icon(self.slot_icon),
+            tool_icon=(
+                self.source_tool_icon
+                if runtime.safe_icon(self.slot_icon)
+                == runtime.safe_icon(self.suggested_icon)
+                else ""
+            ),
             slot_type=slot_type,
             command=normalized_command,
             operator_context=operator_context,
             context_space_type=(
-                self.source_space_type if slot_type == "PROPERTY" else ""
+                self.source_space_type
+                if slot_type == "PROPERTY" or self.source_tool_icon
+                else ""
             ),
         )
         menu.active_slot_position = self.slot_position
@@ -693,6 +941,13 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             self.property_enum_value = identifiers[0]
 
     def _suggested_icon(self):
+        if self.source_action_type == "PROPERTY":
+            mirror_icon = runtime.sculpt_mirror_property_icon(
+                self.source_property_path
+            )
+            if mirror_icon:
+                return runtime.safe_icon(mirror_icon)
+
         if self.source_action_type == "PROPERTY" and self.source_property_type == "ENUM":
             enum_icon = _enum_value_icon(
                 self.source_property_items_json,
@@ -708,7 +963,16 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
         catalog_icon = runtime.safe_icon(_CATALOG_ICON_BY_COMMAND.get(command, "NONE"))
         if catalog_icon != "NONE":
             return catalog_icon
-        return runtime.safe_icon("RNA" if self.source_action_type == "PROPERTY" else "PLAY")
+        if self.source_action_type == "OPERATOR":
+            return _operator_suggested_icon(
+                command,
+                self.source_space_type,
+                self.source_context_mode,
+            )
+        return _default_suggested_icon(
+            self.source_action_type,
+            self.source_space_type,
+        )
 
     def _refresh_suggested_icon(self, force=False):
         previous = runtime.safe_icon(self.suggested_icon)
@@ -827,6 +1091,7 @@ def _snapshot_slot(slot):
         "enabled": slot.enabled,
         "label": slot.label,
         "icon": slot.icon,
+        "tool_icon": getattr(slot, "tool_icon", ""),
         "slot_type": slot.slot_type,
         "command": slot.command,
         "operator_context": slot.operator_context,
@@ -907,4 +1172,8 @@ def _configure_menu_keymap(menu, space_type):
     menu.custom_region_type = region_type
 
 
-CLASSES = (PC_OT_OpenPreferences, PC_OT_QuickAddOperator)
+CLASSES = (
+    PC_OT_OpenPreferences,
+    PC_OT_QuickAddOperator,
+    PC_OT_QuickAddActiveSculptBrush,
+)

@@ -73,6 +73,8 @@ def main() -> None:
         assert clay_strips.command == (
             "wm.tool_set_by_id(name='builtin_brush.Clay Strips')"
         )
+        assert clay_strips.icon == "SCULPTMODE_HLT"
+        assert _action(actions, "Draw", "paint_brushes_texture").icon == "BRUSH_DATA"
         assert filter_actions(actions, "clay strips", rank_matches=True)[0] == clay_strips
         assert filter_actions(actions, "кисть симуляция")
         assert not preferences._slot_has_operator_parameters(
@@ -102,6 +104,12 @@ def main() -> None:
         )
         _action(actions, "Comb", "sculpt_brushes_curves")
         _action(actions, "Paint Hard", "paint_brushes_texture")
+        assert clay_strips.icon == "SCULPTMODE_HLT"
+        assert paint_hard.icon == "SCULPTMODE_HLT"
+        assert (
+            _action(actions, "Paint Hard", "paint_brushes_texture").icon
+            == "BRUSH_DATA"
+        )
 
         assert filter_actions(actions, "clay strips", rank_matches=True)[0] == clay_strips
         assert filter_actions(actions, "кисть симуляция")

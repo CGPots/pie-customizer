@@ -94,6 +94,7 @@ def main():
         event_value="PRESS",
     )
     assert configure_result == {"FINISHED"}, configure_result
+    assert first_menu.keymap_context == "WINDOW"
     assert hasattr(bpy.ops.pie_customizer, "capture_shortcut")
 
     with tempfile.TemporaryDirectory(prefix="pie-customizer-events-") as temp_dir:

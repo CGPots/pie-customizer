@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .action_parser import parse_property_command
 from .availability import MODE_FILTER_IDS, normalized_mode_selection
 from .shortcuts import EVENT_VALUE_IDS, normalize_event_value
 
@@ -14,6 +15,7 @@ VALID_KEYMAP_CONTEXTS = {
     "WINDOW",
     "IMAGE",
     "NODE_EDITOR",
+    "VIEW_3D_NODE_EDITOR",
     "CUSTOM",
 }
 VALID_EVENT_VALUES = set(EVENT_VALUE_IDS)
@@ -87,12 +89,19 @@ def _normalize_slot(item, menu_index: int, slot_index: int) -> dict:
 
     slot_type = _enum(item.get("slot_type", "SEPARATOR"), VALID_SLOT_TYPES, f"{path}.slot_type")
     default_enabled = slot_type != "SEPARATOR"
+    command = _text(item.get("command", ""))
+    if slot_type == "PROPERTY" and command:
+        try:
+            parse_property_command(command)
+        except ValueError as exc:
+            raise ValueError(f"Invalid value for {path}.command: {exc}") from exc
     return {
         "enabled": _boolean(item.get("enabled", default_enabled), f"{path}.enabled"),
         "label": _text(item.get("label", "")),
         "icon": _text(item.get("icon", "NONE")) or "NONE",
+        "tool_icon": _text(item.get("tool_icon", "")),
         "slot_type": slot_type,
-        "command": _text(item.get("command", "")),
+        "command": command,
         "context_space_type": _text(item.get("context_space_type", "")),
         "operator_context": _enum(
             item.get("operator_context", "INVOKE_DEFAULT"),

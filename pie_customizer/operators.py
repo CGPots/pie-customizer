@@ -36,7 +36,7 @@ from .discovery import (
     operator_group_items,
 )
 from .localization import effective_language, t
-from .model import PC_OperatorParameter
+from .model import KEYMAP_CONTEXT_IDS, KEYMAP_CONTEXT_ITEMS, PC_OperatorParameter
 from .operator_parameters import parameters_to_kwargs, populate_parameters
 from .shortcuts import (
     EVENT_VALUE_ITEMS,
@@ -295,6 +295,15 @@ class PC_OT_ConfigureShortcut(bpy.types.Operator):
     bl_description = "Choose the shortcut trigger type or assign another key combination"
 
     menu_uid: StringProperty(default="")  # type: ignore
+    keymap_context: EnumProperty(  # type: ignore
+        name="Shortcut Area",
+        description="Editors where the shortcut opens the pie menu",
+        items=KEYMAP_CONTEXT_ITEMS,
+        default="VIEW_3D",
+    )
+    custom_keymap_name: StringProperty(default="3D View", options={"HIDDEN"})  # type: ignore
+    custom_space_type: StringProperty(default="VIEW_3D", options={"HIDDEN"})  # type: ignore
+    custom_region_type: StringProperty(default="WINDOW", options={"HIDDEN"})  # type: ignore
     event_value: EnumProperty(  # type: ignore
         name="Trigger",
         description="When the shortcut opens the pie menu",
@@ -310,6 +319,10 @@ class PC_OT_ConfigureShortcut(bpy.types.Operator):
             return {"CANCELLED"}
 
         _select_menu(prefs, menu.uid)
+        self.keymap_context = menu.keymap_context
+        self.custom_keymap_name = menu.custom_keymap_name
+        self.custom_space_type = menu.custom_space_type
+        self.custom_region_type = menu.custom_region_type
         self.event_value = normalize_event_value(menu.event_value)
         return context.window_manager.invoke_props_dialog(self, width=360)
 
@@ -317,6 +330,13 @@ class PC_OT_ConfigureShortcut(bpy.types.Operator):
         prefs = runtime.get_preferences(context)
         menu = _menu_by_uid(prefs, self.menu_uid) if prefs is not None else None
         layout = self.layout
+        layout.prop(self, "keymap_context", text=t(prefs, "shortcut_area"))
+        if self.keymap_context == "CUSTOM":
+            custom_box = layout.box()
+            custom_box.prop(self, "custom_keymap_name", text="Keymap")
+            custom_box.prop(self, "custom_space_type", text="Space Type")
+            custom_box.prop(self, "custom_region_type", text="Region Type")
+        draw_space(layout, SPACING_SMALL)
         layout.prop(self, "event_value", text=t(prefs, "shortcut_trigger"))
         draw_space(layout, SPACING_SMALL)
 
@@ -334,6 +354,10 @@ class PC_OT_ConfigureShortcut(bpy.types.Operator):
         )
         capture.menu_uid = self.menu_uid
         capture.event_value = self.event_value
+        capture.keymap_context = self.keymap_context
+        capture.custom_keymap_name = self.custom_keymap_name
+        capture.custom_space_type = self.custom_space_type
+        capture.custom_region_type = self.custom_region_type
         layout.label(text=t(prefs, "shortcut_reassign_help"), icon="INFO")
 
     def execute(self, context):
@@ -343,11 +367,16 @@ class PC_OT_ConfigureShortcut(bpy.types.Operator):
             self.report({"ERROR"}, t(prefs, "no_active_menu"))
             return {"CANCELLED"}
 
-        previous_event_value = menu.event_value
+        previous_shortcut = _shortcut_snapshot(menu)
+        if self.properties.is_property_set("keymap_context"):
+            menu.keymap_context = self.keymap_context
+            menu.custom_keymap_name = self.custom_keymap_name
+            menu.custom_space_type = self.custom_space_type
+            menu.custom_region_type = self.custom_region_type
         menu.event_value = normalize_event_value(self.event_value)
         errors = runtime.rebuild_dynamic_menus(context)
         if errors:
-            menu.event_value = previous_event_value
+            _restore_shortcut(menu, previous_shortcut)
             runtime.rebuild_dynamic_menus(context)
             self.report({"ERROR"}, errors[0])
             return {"CANCELLED"}
@@ -363,6 +392,10 @@ class PC_OT_CaptureShortcut(bpy.types.Operator):
 
     menu_uid: StringProperty(default="")  # type: ignore
     event_value: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    keymap_context: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    custom_keymap_name: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    custom_space_type: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    custom_region_type: StringProperty(default="", options={"HIDDEN"})  # type: ignore
     _modifier_state = None
 
     def invoke(self, context, event):
@@ -434,6 +467,12 @@ class PC_OT_CaptureShortcut(bpy.types.Operator):
         menu.oskey = oskey
         if self.event_value:
             menu.event_value = normalize_event_value(self.event_value)
+        if self.keymap_context in KEYMAP_CONTEXT_IDS:
+            menu.keymap_context = self.keymap_context
+            if self.keymap_context == "CUSTOM":
+                menu.custom_keymap_name = self.custom_keymap_name or "3D View"
+                menu.custom_space_type = self.custom_space_type or "VIEW_3D"
+                menu.custom_region_type = self.custom_region_type or "WINDOW"
 
         errors = runtime.rebuild_dynamic_menus(context)
         if errors:
@@ -807,6 +846,7 @@ class PC_OT_ChooseSlotIcon(bpy.types.Operator):
             return {"CANCELLED"}
 
         slot.icon = runtime.safe_icon(self.icon)
+        slot.tool_icon = ""
         self.report({"INFO"}, t(prefs, "icon_updated"))
         return {"FINISHED"}
 
@@ -1075,6 +1115,10 @@ def _select_menu(prefs, menu_uid: str):
 
 def _shortcut_snapshot(menu):
     return {
+        "keymap_context": menu.keymap_context,
+        "custom_keymap_name": menu.custom_keymap_name,
+        "custom_space_type": menu.custom_space_type,
+        "custom_region_type": menu.custom_region_type,
         "key": menu.key,
         "event_value": menu.event_value,
         "ctrl": menu.ctrl,
@@ -1089,9 +1133,427 @@ def _restore_shortcut(menu, values):
         setattr(menu, name, value)
 
 
+class PC_OT_ActivateSculptBrushProfile(bpy.types.Operator):
+    bl_idname = "pie_customizer.activate_sculpt_brush_profile"
+    bl_label = "Activate Sculpt Brush with Settings"
+    bl_description = "Activate a Sculpt brush and restore its saved settings"
+    bl_options = {"REGISTER", "UNDO"}
+
+    brush_name: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    activation_command: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    settings_json: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+
+    @classmethod
+    def description(cls, context, properties):
+        name = properties.brush_name or cls.bl_label
+        return t(
+            runtime.get_preferences(context),
+            "sculpt_brush_profile_description",
+        ).format(name=name)
+
+    def execute(self, context):
+        try:
+            settings = json.loads(self.settings_json)
+            result = runtime.run_operator_command(
+                self.activation_command,
+                "EXEC_DEFAULT",
+            )
+            if "FINISHED" not in result:
+                return result
+            runtime.apply_sculpt_brush_settings(context, settings)
+            return {"FINISHED"}
+        except Exception as exc:
+            LOGGER.exception("Sculpt brush profile activation failed")
+            self.report({"ERROR"}, f"Pie Customizer: {exc}")
+            return {"CANCELLED"}
+
+
+VOXEL_REMESH_PROPERTY_IDS = (
+    "remesh_voxel_size",
+    "remesh_voxel_adaptivity",
+    "use_remesh_fix_poles",
+    "use_remesh_preserve_volume",
+    "use_remesh_preserve_attributes",
+)
+
+
+def apply_voxel_remesh_settings(properties, mesh, *, apply_all=False) -> int:
+    """Apply the Voxel Remesh values selected by an action or its dialog."""
+
+    applied = 0
+    for property_id in VOXEL_REMESH_PROPERTY_IDS:
+        if not apply_all and not _operator_property_is_set(properties, property_id):
+            continue
+        try:
+            setattr(mesh, property_id, getattr(properties, property_id))
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            continue
+        applied += 1
+    return applied
+
+
+def seed_voxel_remesh_settings(properties, mesh) -> int:
+    """Fill unset dialog values from the active Mesh's current settings."""
+
+    seeded = 0
+    for property_id in VOXEL_REMESH_PROPERTY_IDS:
+        if _operator_property_is_set(properties, property_id):
+            continue
+        try:
+            setattr(properties, property_id, getattr(mesh, property_id))
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            continue
+        seeded += 1
+    return seeded
+
+
+def _operator_property_is_set(properties, property_id: str) -> bool:
+    property_state = getattr(properties, "properties", properties)
+    is_property_set = getattr(property_state, "is_property_set", None)
+    if not callable(is_property_set):
+        return True
+    try:
+        return bool(is_property_set(property_id, ghost=False))
+    except TypeError:
+        try:
+            return bool(is_property_set(property_id))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+class PC_OT_VoxelRemesh(bpy.types.Operator):
+    bl_idname = "pie_customizer.voxel_remesh"
+    bl_label = "Voxel Remesh"
+    bl_description = "Run Voxel Remesh with optional settings saved in this pie action"
+    bl_options = {"REGISTER", "UNDO"}
+
+    remesh_voxel_size: FloatProperty(  # type: ignore
+        name="Voxel Size",
+        description=(
+            "Size of the voxel in object space; lower values preserve finer details"
+        ),
+        default=0.1,
+        min=0.0001,
+        soft_min=0.0001,
+        subtype="DISTANCE",
+        unit="LENGTH",
+        precision=4,
+        options={"SKIP_SAVE"},
+    )
+    remesh_voxel_adaptivity: FloatProperty(  # type: ignore
+        name="Adaptivity",
+        description=(
+            "Simplify geometry where detail is not needed; values above zero disable Fix Poles"
+        ),
+        default=0.0,
+        min=0.0,
+        max=1.0,
+        subtype="FACTOR",
+        precision=4,
+        options={"SKIP_SAVE"},
+    )
+    use_remesh_fix_poles: BoolProperty(  # type: ignore
+        name="Fix Poles",
+        description="Produce fewer poles and a better topology flow",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+    use_remesh_preserve_volume: BoolProperty(  # type: ignore
+        name="Preserve Volume",
+        description="Project the result to preserve the original volume and details",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+    use_remesh_preserve_attributes: BoolProperty(  # type: ignore
+        name="Preserve Attributes",
+        description="Transfer all attributes to the new mesh",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+    use_dialog_values: BoolProperty(  # type: ignore
+        default=False,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
+    @classmethod
+    def poll(cls, context):
+        active_object = getattr(context, "object", None)
+        return (
+            active_object is not None
+            and getattr(active_object, "type", "") == "MESH"
+            and bpy.ops.object.voxel_remesh.poll()
+        )
+
+    def invoke(self, context, event):
+        active_object = getattr(context, "object", None)
+        mesh = getattr(active_object, "data", None)
+        if mesh is None:
+            return {"CANCELLED"}
+        seed_voxel_remesh_settings(self, mesh)
+        self.use_dialog_values = True
+        return context.window_manager.invoke_props_dialog(self, width=380)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, "remesh_voxel_size")
+        layout.prop(self, "remesh_voxel_adaptivity")
+        fix_poles = layout.row()
+        fix_poles.enabled = self.remesh_voxel_adaptivity == 0.0
+        fix_poles.prop(self, "use_remesh_fix_poles")
+        layout.prop(self, "use_remesh_preserve_volume")
+        layout.prop(self, "use_remesh_preserve_attributes")
+
+    def execute(self, context):
+        active_object = getattr(context, "object", None)
+        mesh = getattr(active_object, "data", None)
+        if mesh is None:
+            return {"CANCELLED"}
+        apply_voxel_remesh_settings(
+            self,
+            mesh,
+            apply_all=self.use_dialog_values,
+        )
+        return bpy.ops.object.voxel_remesh("EXEC_DEFAULT")
+
+
+DYNTOPO_PROPERTY_IDS = (
+    "detail_type_method",
+    "detail_refine_method",
+    "detail_size",
+    "constant_detail_resolution",
+    "detail_percent",
+)
+
+
+def apply_dynamic_topology_settings(properties, sculpt) -> int:
+    applied = 0
+    for property_id in DYNTOPO_PROPERTY_IDS:
+        if not _operator_property_is_set(properties, property_id):
+            continue
+        try:
+            setattr(sculpt, property_id, getattr(properties, property_id))
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            continue
+        applied += 1
+    return applied
+
+
+class PC_OT_DynamicTopologyToggle(bpy.types.Operator):
+    bl_idname = "pie_customizer.dynamic_topology_toggle"
+    bl_label = "Dynamic Topology"
+    bl_description = "Toggle Dynamic Topology with optional saved detail settings"
+    bl_options = {"REGISTER", "UNDO"}
+
+    detail_type_method: EnumProperty(  # type: ignore
+        name="Detailing",
+        description="How Dynamic Topology calculates mesh detail size",
+        items=(
+            ("RELATIVE", "Relative Detail", "Use screen-space pixel size"),
+            ("CONSTANT", "Constant Detail", "Use a Blender-unit resolution"),
+            ("BRUSH", "Brush Detail", "Use a percentage of the brush radius"),
+            ("MANUAL", "Manual Detail", "Use a constant manual resolution"),
+        ),
+        default="RELATIVE",
+        options={"SKIP_SAVE"},
+    )
+    detail_refine_method: EnumProperty(  # type: ignore
+        name="Refine Method",
+        description="How Dynamic Topology adds or removes mesh detail",
+        items=(
+            ("SUBDIVIDE", "Subdivide Edges", "Add detail by subdividing edges"),
+            ("COLLAPSE", "Collapse Edges", "Remove detail by collapsing edges"),
+            (
+                "SUBDIVIDE_COLLAPSE",
+                "Subdivide Collapse",
+                "Add and remove detail as needed",
+            ),
+        ),
+        default="SUBDIVIDE_COLLAPSE",
+        options={"SKIP_SAVE"},
+    )
+    detail_size: FloatProperty(  # type: ignore
+        name="Detail Size",
+        description="Maximum edge length in pixels for Relative Detail",
+        default=12.0,
+        min=0.5,
+        max=40.0,
+        precision=2,
+        options={"SKIP_SAVE"},
+    )
+    constant_detail_resolution: FloatProperty(  # type: ignore
+        name="Resolution",
+        description=(
+            "Constant or Manual detail resolution; higher values create smaller edges"
+        ),
+        default=3.0,
+        min=0.0001,
+        soft_min=0.001,
+        soft_max=1000.0,
+        precision=4,
+        options={"SKIP_SAVE"},
+    )
+    detail_percent: FloatProperty(  # type: ignore
+        name="Detail Percent",
+        description="Maximum edge length as a percentage of the brush radius",
+        default=25.0,
+        min=0.5,
+        max=100.0,
+        subtype="PERCENTAGE",
+        precision=2,
+        options={"SKIP_SAVE"},
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            getattr(context, "sculpt_object", None) is not None
+            and getattr(getattr(context, "tool_settings", None), "sculpt", None)
+            is not None
+            and bpy.ops.sculpt.dynamic_topology_toggle.poll()
+        )
+
+    def execute(self, context):
+        sculpt = getattr(getattr(context, "tool_settings", None), "sculpt", None)
+        if sculpt is None:
+            return {"CANCELLED"}
+        apply_dynamic_topology_settings(self, sculpt)
+        return bpy.ops.sculpt.dynamic_topology_toggle("EXEC_DEFAULT")
+
+
+SYMMETRIZE_PROPERTY_IDS = (
+    "symmetrize_direction",
+    "merge_tolerance",
+)
+
+
+def apply_symmetrize_direction(properties, sculpt, *, apply_all=False) -> int:
+    if (
+        not apply_all
+        and not _operator_property_is_set(properties, "symmetrize_direction")
+    ):
+        return 0
+    try:
+        sculpt.symmetrize_direction = properties.symmetrize_direction
+    except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return 0
+    return 1
+
+
+def seed_symmetrize_settings(properties, sculpt, native_properties=None) -> int:
+    """Fill unset dialog values from the current Sculpt and native settings."""
+
+    seeded = 0
+    if not _operator_property_is_set(properties, "symmetrize_direction"):
+        try:
+            properties.symmetrize_direction = sculpt.symmetrize_direction
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            pass
+        else:
+            seeded += 1
+    if (
+        native_properties is not None
+        and not _operator_property_is_set(properties, "merge_tolerance")
+    ):
+        try:
+            properties.merge_tolerance = native_properties.merge_tolerance
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            pass
+        else:
+            seeded += 1
+    return seeded
+
+
+class PC_OT_Symmetrize(bpy.types.Operator):
+    bl_idname = "pie_customizer.symmetrize"
+    bl_label = "Symmetrize"
+    bl_description = "Symmetrize with an optional saved direction and merge distance"
+    bl_options = {"REGISTER", "UNDO"}
+
+    symmetrize_direction: EnumProperty(  # type: ignore
+        name="Direction",
+        description="Source and destination for the Symmetrize operation",
+        items=(
+            ("NEGATIVE_X", "-X to +X", "Copy the negative X side to positive X"),
+            ("POSITIVE_X", "+X to -X", "Copy the positive X side to negative X"),
+            ("NEGATIVE_Y", "-Y to +Y", "Copy the negative Y side to positive Y"),
+            ("POSITIVE_Y", "+Y to -Y", "Copy the positive Y side to negative Y"),
+            ("NEGATIVE_Z", "-Z to +Z", "Copy the negative Z side to positive Z"),
+            ("POSITIVE_Z", "+Z to -Z", "Copy the positive Z side to negative Z"),
+        ),
+        default="NEGATIVE_X",
+        options={"SKIP_SAVE"},
+    )
+    merge_tolerance: FloatProperty(  # type: ignore
+        name="Merge Distance",
+        description="Distance within which mirrored vertices are merged",
+        default=0.0005,
+        min=0.0,
+        subtype="DISTANCE",
+        unit="LENGTH",
+        precision=6,
+        options={"SKIP_SAVE"},
+    )
+    use_dialog_values: BoolProperty(  # type: ignore
+        default=False,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            getattr(context, "sculpt_object", None) is not None
+            and bpy.ops.sculpt.symmetrize.poll()
+        )
+
+    def invoke(self, context, event):
+        sculpt = getattr(getattr(context, "tool_settings", None), "sculpt", None)
+        if sculpt is None:
+            return {"CANCELLED"}
+        try:
+            native_properties = context.window_manager.operator_properties_last(
+                "sculpt.symmetrize"
+            )
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            native_properties = None
+        seed_symmetrize_settings(self, sculpt, native_properties)
+        self.use_dialog_values = True
+        return context.window_manager.invoke_props_dialog(self, width=360)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, "symmetrize_direction")
+        layout.prop(self, "merge_tolerance")
+
+    def execute(self, context):
+        sculpt = getattr(getattr(context, "tool_settings", None), "sculpt", None)
+        if sculpt is None:
+            return {"CANCELLED"}
+        apply_symmetrize_direction(
+            self,
+            sculpt,
+            apply_all=self.use_dialog_values,
+        )
+        if self.use_dialog_values or _operator_property_is_set(
+            self,
+            "merge_tolerance",
+        ):
+            return bpy.ops.sculpt.symmetrize(
+                "EXEC_DEFAULT",
+                merge_tolerance=self.merge_tolerance,
+            )
+        return bpy.ops.sculpt.symmetrize("EXEC_DEFAULT")
+
+
 class PC_OT_RunAction(bpy.types.Operator):
     bl_idname = "pie_customizer.run_action"
     bl_label = "Run Pie Menu Action"
+    bl_description = "Run an action assigned to a pie menu"
     bl_options = {"REGISTER", "UNDO"}
 
     action_type: EnumProperty(  # type: ignore
@@ -1104,6 +1566,11 @@ class PC_OT_RunAction(bpy.types.Operator):
     command: StringProperty(default="")  # type: ignore
     operator_context: StringProperty(default="INVOKE_DEFAULT")  # type: ignore
     context_space_type: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    tooltip: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+
+    @classmethod
+    def description(cls, context, properties):
+        return properties.tooltip or cls.bl_description
 
     def execute(self, context):
         try:
@@ -1208,6 +1675,10 @@ CLASSES = (
     PC_OT_ClearSlot,
     PC_OT_SelectSlot,
     PC_OT_AddMirrorXCleanSeam,
+    PC_OT_ActivateSculptBrushProfile,
+    PC_OT_VoxelRemesh,
+    PC_OT_DynamicTopologyToggle,
+    PC_OT_Symmetrize,
     PC_OT_RunAction,
     PC_OT_ExportPreset,
     PC_OT_ImportPreset,

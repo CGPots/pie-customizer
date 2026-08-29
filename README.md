@@ -4,11 +4,11 @@ Build custom pie menus with any Blender buttons you need.
 
 Author: `cgPots`. License: `GPL-3.0-or-later`.
 
-## Pie Customizer 1.1.3
+## Pie Customizer 1.1.4
 
-Added a clear hierarchy view for pie menus with clean indentation. Shared
-submenus are displayed under each parent menu and stay synchronized when
-edited.
+Buttons captured from Blender's left toolbar now keep the concrete tool name
+and native toolbar icon instead of the generic `Set Tool by Name` label and
+play triangle. Existing generic toolbar slots are repaired automatically.
 
 ## Features
 
@@ -16,8 +16,37 @@ edited.
 - Assign a Blender shortcut to each menu through `wm.call_menu_pie`.
 - Quickly add supported operators and properties from the
   `Add to Pie Customizer` entry in Blender's button context menu.
+- Capture workspace tools from the left toolbar with their concrete Blender
+  name and native icon across the 3D View, Image, Node, and Sequencer editors.
+- Use a neutral node icon as the initial Quick Add suggestion for uncatalogued
+  Node Editor operators, then replace it with any built-in icon if desired.
+- Name Quick Add node actions after their concrete Blender node type instead of
+  the generic `Add Node` operator label.
+- Name sculpt and paint brush actions after the selected brush, suggest the
+  matching Blender mode icon, and show a brush-specific tooltip in pie menus.
 - Choose `Press`, `Release`, `Click`, `Double Click`, or `Drag` as the shortcut
   trigger and reassign the key combination from a compact dialog.
+- Choose whether each shortcut works in the `3D View`, the `Node Editor`, or
+  both with the same key combination.
+- Open Pie Customizer settings from the bottom of the Node Editor's right-click
+  context menu.
+- Open Pie Customizer settings or add the current brush directly from Sculpt's
+  right-click panel. Brush profiles preserve the effective size, strength,
+  pressure toggles, Auto Smooth, and other settings visible for that brush.
+- Add individual Sculpt Brush Settings controls such as Size, Strength,
+  Hardness, Auto Smooth, Normal Weight, Size Unit, and supported checkboxes
+  through each control's standard right-click menu.
+- Add Sculpt Symmetry and Sculpt Options controls through the same right-click
+  menu, including the main header's X/Y/Z toggles, popover Mirror controls,
+  Lock/Tiling/Feather, full XYZ Radial and Tile Offset snapshots, Symmetrize
+  settings, and viewport update options.
+- Save per-button Voxel Remesh settings such as Voxel Size, Adaptivity, Fix
+  Poles, Preserve Volume, and Preserve Attributes through `Parameters`.
+  Dynamic Topology and Symmetrize buttons expose their useful detail,
+  direction, and merge settings in the same way.
+- Open a compact Voxel Remesh parameter window before the operation runs.
+  Saved per-button values are prefilled, while unset values come from the
+  active Mesh's current Remesh settings.
 - Configure all eight standard pie directions.
 - View nested custom menus as a clean, indented hierarchy. A shared submenu can
   appear under multiple parents while remaining one synchronized menu.
@@ -27,6 +56,8 @@ edited.
   interface language.
 - Add operator, property, menu, or separator slots.
 - Import and export menu presets as JSON.
+- Validate imported Property actions against supported Blender RNA roots and
+  reject Preferences or arbitrary Python-attribute traversal.
 - Discover registered operators from Blender and enabled add-ons automatically.
 - Use 125 ready-made 3D View controls for overlays, gizmos, panels, shading,
   object visibility, transforms, and snapping.
@@ -44,13 +75,21 @@ edited.
   the center seam, and add an X Mirror modifier with Merge and Clipping.
 - Search the brushes available in the current Blender version. Blender 4.2 uses
   its available built-in brush tools, while Blender 4.3 and newer use the
-  bundled Essentials assets.
+  bundled Essentials assets. Sculpt brushes use Blender's `SCULPTMODE_HLT`
+  icon. Generic brush names and earlier automatic icons are repaired without
+  replacing custom labels or icons.
 - Keep Shader Editor, Geometry Nodes, and Compositor actions in a dedicated
   Nodes section instead of mixing them with general view commands.
+- Search the built-in node types exposed by Blender's `Shift+A` menus and add
+  them directly to pie slots. The catalog is generated for the current Blender
+  version across Geometry, Shader, Compositor, and Texture node trees.
+
+User-created node groups and asset-library node groups remain file- or
+library-specific and are not included in this portable built-in-node catalog.
 
 ## Installation
 
-Pie Customizer supports Blender 4.2 and newer. Version 1.1.3 was tested in
+Pie Customizer supports Blender 4.2 and newer. Version 1.1.4 was tested in
 Blender 4.2 LTS, 4.5 LTS, and 5.2 LTS.
 
 See [`BLENDER_VERSION_AUDIT.md`](BLENDER_VERSION_AUDIT.md) for the detailed
@@ -58,7 +97,7 @@ compatibility and test notes.
 
 Install the published Blender Extension archive:
 
-`pie_customizer-1.1.3.zip`
+`pie_customizer-1.1.4.zip`
 
 In Blender, open `Edit > Preferences > Add-ons`, choose `Install from Disk...`,
 and select the ZIP without unpacking it.
@@ -73,8 +112,8 @@ menu classes and shortcuts.
 
 1. In the `Pie Menus` section, click `New Menu`.
 2. Each row is a separate pie menu. Click `New Menu` again to create another.
-3. Click the shortcut shown to the right of the menu name, choose a trigger,
-   and reassign the key combination if needed.
+3. Click the shortcut shown to the right of the menu name, choose where it
+   works, choose a trigger, and reassign the key combination if needed.
 4. In `Buttons in Selected Menu`, select a direction and choose an action from
    the catalog.
 5. Click `Apply`.
@@ -107,10 +146,16 @@ parameters are enabled with a checkbox. Boolean arguments use one clear choice:
 Blender's standard behavior. Ready-made property toggles run immediately and do
 not need a parameters dialog.
 
+The ready-made `Voxel Remesh`, `Dynamic Topology`, and `Symmetrize` actions also
+have a `Parameters` button. Only enabled values are saved in the action; values
+left at `Default` continue to use the current Sculpt settings in Blender.
+Choosing `Voxel Remesh` from a pie opens those values in a compact confirmation
+window before the mesh is changed.
+
 Inside `Search`, switch to `Sections` to browse human-readable categories
 without knowing the exact command name. Sculpt operators stay in `Sculpting`,
 Paint and Grease Pencil actions stay in `Painting`, and node editor operations
-stay in `Nodes`. Results show ten actions per page. The complete technical
+stay in `Nodes`. Results show twelve actions per page. The complete technical
 `bpy.ops` module filter is available behind the filter icon.
 
 Search covers operator names, Popular actions, English and Russian labels,
@@ -118,7 +163,9 @@ available enum values, and built-in brushes for the current Blender version.
 It remains global: a Sculpting action can be found without opening the
 Sculpting section first. Exact and visible-name matches appear first, followed
 by results ranked by the current mode, favorites, and recent actions. Fuzzy
-matching is used only when regular matches do not fill a page.
+matching is used only when regular matches do not fill a page. Queries that
+contain a dot prioritize exact technical operator IDs and their prefixes.
+Description and fuzzy matches are marked in the result list.
 
 Some operators require a specific editor, mode, or selection. The catalog lists
 registered actions, while Blender validates whether each action can run in the
@@ -133,9 +180,10 @@ second menu and assign it through `Nested Menu`. Its populated buttons open in
 a compact list near the selected direction while the original pie remains
 visible. Nested levels can continue further.
 
-Test shortcuts in the `3D View`. While the Preferences window is focused, the
-3D View keymap may not receive the event. Press modifiers and the main key
-together, for example `Alt+1`; Pie Customizer stores the complete combination.
+Test shortcuts in the editor selected in `Shortcut Area`. While the Preferences
+window is focused, the target editor keymap may not receive the event. Press
+modifiers and the main key together, for example `Alt+1`; Pie Customizer stores
+the complete combination.
 
 ## Implementation Notes
 

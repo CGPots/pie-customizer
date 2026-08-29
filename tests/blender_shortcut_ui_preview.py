@@ -30,6 +30,7 @@ def open_dialog():
     menu.key = "F8"
     menu.ctrl = True
     menu.event_value = "DOUBLE_CLICK"
+    menu.keymap_context = "VIEW_3D_NODE_EDITOR"
     prefs.active_menu_index = 0
 
     result = bpy.ops.pie_customizer.configure_shortcut(

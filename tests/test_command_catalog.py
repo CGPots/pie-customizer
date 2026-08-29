@@ -32,6 +32,7 @@ class CommandCatalogTest(unittest.TestCase):
         self.assertTrue(slot.enabled)
         self.assertEqual(slot.label, "Куб")
         self.assertEqual(slot.icon, "MESH_CUBE")
+        self.assertEqual(slot.tool_icon, "")
         self.assertEqual(slot.command, "mesh.primitive_cube_add()")
 
     def test_transform_orientations_are_available_as_individual_actions(self):
@@ -89,6 +90,30 @@ class CommandCatalogTest(unittest.TestCase):
         action = action_by_id("sculpt_mirror_x")
         self.assertIsNotNone(action)
         self.assertEqual(action.command, "context.object.data.use_mirror_x")
+
+    def test_voxel_remesh_uses_the_configurable_addon_operator(self):
+        action = action_by_id("sculpt_voxel_remesh")
+        self.assertIsNotNone(action)
+        self.assertEqual(action.command, "pie_customizer.voxel_remesh()")
+        self.assertEqual(action.operator_context, "INVOKE_DEFAULT")
+
+    def test_dyntopo_and_symmetrize_use_configurable_addon_operators(self):
+        expected = {
+            "sculpt_dyntopo_toggle": (
+                "pie_customizer.dynamic_topology_toggle()",
+                "EXEC_DEFAULT",
+            ),
+            "sculpt_symmetrize": (
+                "pie_customizer.symmetrize()",
+                "INVOKE_DEFAULT",
+            ),
+        }
+        for action_id, (command, operator_context) in expected.items():
+            with self.subTest(action=action_id):
+                action = action_by_id(action_id)
+                self.assertIsNotNone(action)
+                self.assertEqual(action.command, command)
+                self.assertEqual(action.operator_context, operator_context)
 
     def test_mesh_mirror_x_clean_seam_uses_the_addon_operator(self):
         action = action_by_id("mesh_mirror_x_clean_seam")

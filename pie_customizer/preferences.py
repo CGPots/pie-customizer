@@ -22,13 +22,16 @@ from .discovery import (
     broad_category_for_action,
     canonical_operator_group,
     discover_brush_asset_actions,
+    discover_node_actions,
     discover_operator_actions,
     filter_actions,
     filter_broad_category,
     group_icon,
     group_label,
     operator_group_items,
+    prepare_search_actions,
     recent_operator_actions,
+    search_match_kind,
 )
 from .localization import effective_language, t
 from .menu_hierarchy import build_menu_hierarchy
@@ -60,6 +63,8 @@ POSITION_GRID = (
     ("0", None, "1"),
     ("6", "2", "7"),
 )
+
+_searchable_actions_cache = None
 
 CATALOG_MODE_ITEMS = {
     "RU": (
@@ -170,9 +175,21 @@ def _catalog_browser_action(action, language: str) -> BrowserAction:
 
 
 def _searchable_browser_actions(prefs) -> tuple[BrowserAction, ...]:
+    global _searchable_actions_cache
+
     language = effective_language()
     discovered = discover_operator_actions()
     brush_assets = discover_brush_asset_actions()
+    node_actions = discover_node_actions()
+    cached = _searchable_actions_cache
+    if (
+        cached is not None
+        and cached[0] == language
+        and cached[1] is discovered
+        and cached[2] is brush_assets
+        and cached[3] is node_actions
+    ):
+        return cached[4]
     discovered_by_command = {action.command: action for action in discovered}
     curated = tuple(
         _catalog_browser_action(action, language)
@@ -190,12 +207,32 @@ def _searchable_browser_actions(prefs) -> tuple[BrowserAction, ...]:
         for action in curated
     )
     curated_commands = {action.command for action in curated}
+    node_operator_ids = {
+        action.command.split("(", 1)[0]
+        for action in node_actions
+        if "(" in action.command
+    }
     unique_discovered = tuple(
         action
         for action in discovered
         if action.command not in curated_commands
+        and action.item_id not in node_operator_ids
+        and action.item_id not in {
+            "object.voxel_remesh",
+            "sculpt.dynamic_topology_toggle",
+            "sculpt.symmetrize",
+        }
     )
-    return curated + brush_assets + unique_discovered
+    actions = curated + brush_assets + node_actions + unique_discovered
+    prepare_search_actions(actions)
+    _searchable_actions_cache = (
+        language,
+        discovered,
+        brush_assets,
+        node_actions,
+        actions,
+    )
+    return actions
 
 
 def _favorite_browser_actions(prefs) -> tuple[BrowserAction, ...]:
@@ -216,10 +253,23 @@ def _favorite_browser_actions(prefs) -> tuple[BrowserAction, ...]:
     )
 
 
-def _set_browser_action_properties(operator, action: BrowserAction) -> None:
+def _browser_action_tooltip(action: BrowserAction, match_note: str = "") -> str:
+    lines = []
+    for value in (action.description, action.command, match_note):
+        value = value.strip()
+        if value and value not in lines:
+            lines.append(value)
+    return "\n".join(lines)
+
+
+def _set_browser_action_properties(
+    operator,
+    action: BrowserAction,
+    match_note: str = "",
+) -> None:
     operator.item_id = action.item_id
     operator.label = action.label
-    operator.tooltip = action.description
+    operator.tooltip = _browser_action_tooltip(action, match_note)
     operator.command = action.command
     operator.icon = action.icon
     operator.slot_type = action.slot_type
@@ -269,13 +319,21 @@ def _draw_action_grid(
                 )
             )
             display_label = f"{action.label} | {source}"
+        match_kind = search_match_kind(action, prefs.command_search)
+        match_note = ""
+        if match_kind == "DETAILS":
+            match_note = t(prefs, "search_match_description")
+        elif match_kind == "FUZZY":
+            match_note = t(prefs, "search_match_fuzzy")
+        if match_note:
+            display_label = f"{display_label} | {match_note}"
         cell = grid.row(align=True)
         assign = cell.operator(
             "pie_customizer.assign_browser_action",
             text=display_label,
             icon=runtime.safe_icon(action.icon),
         )
-        _set_browser_action_properties(assign, action)
+        _set_browser_action_properties(assign, action, match_note)
         favorite = cell.operator(
             "pie_customizer.toggle_favorite",
             text="",
@@ -618,6 +676,15 @@ def _draw_menus_content(layout, prefs) -> None:
 
 
 def _draw_slots_content(layout, prefs, context, menu) -> None:
+    """Draw the selected slot and the action catalog below it."""
+
+    workspace_shell, slot = _draw_slot_workspace(layout, prefs, menu)
+    _draw_catalog_content(workspace_shell, prefs, context, menu, slot)
+
+
+def _draw_slot_workspace(layout, prefs, menu):
+    """Draw the direction grid and controls for the active pie slot."""
+
     workspace_shell = layout.column()
     workspace = workspace_shell.split(factor=0.46)
     position_box = workspace.column()
@@ -672,10 +739,10 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
         choose_icon = controls.operator(
             "pie_customizer.choose_slot_icon",
             text="",
-            icon=(
-                runtime.safe_icon(slot.icon)
-                if runtime.safe_icon(slot.icon) != "NONE"
-                else "IMAGE_DATA"
+            **(
+                runtime.icon_draw_kwargs(slot.icon, slot.tool_icon)
+                if slot.tool_icon or runtime.safe_icon(slot.icon) != "NONE"
+                else {"icon": "IMAGE_DATA"}
             ),
         )
         choose_icon.menu_uid = menu.uid
@@ -695,6 +762,12 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
         )
         configure.menu_uid = menu.uid
         configure.slot_position = menu.active_slot_position
+
+    return workspace_shell, slot
+
+
+def _draw_catalog_content(workspace_shell, prefs, context, menu, slot) -> None:
+    """Draw catalog navigation and actions for the selected slot."""
 
     draw_space(workspace_shell, CATALOG_TOP_SPACING)
     catalog_box = workspace_shell.column()
@@ -755,6 +828,7 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
                 )
 
             query = prefs.command_search.strip()
+            searchable_actions = _searchable_browser_actions(prefs)
             if query:
                 favorite_tokens = {
                     favorite.token for favorite in prefs.favorite_actions
@@ -763,7 +837,7 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
                     action.item_id for action in recent_operator_actions(context)
                 }
                 browser_actions = filter_actions(
-                    _searchable_browser_actions(prefs),
+                    searchable_actions,
                     query,
                     prefs.operator_group if prefs.show_technical_filters else "ALL",
                     rank_matches=True,
@@ -771,6 +845,8 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
                     favorite_tokens=favorite_tokens,
                     recent_item_ids=recent_item_ids,
                     fuzzy_fallback=True,
+                    diversify_labels=True,
+                    short_query_limit=CATALOG_PAGE_SIZE * 3,
                 )
             else:
                 _draw_search_home(catalog_box, prefs)
@@ -797,7 +873,12 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
                     browser_columns = CATALOG_GRID_COLUMNS
     elif prefs.catalog_mode == "RECENT":
         catalog_box.prop(prefs, "command_search", text="", icon="VIEWZOOM")
-        recent_actions = filter_actions(recent_operator_actions(context), prefs.command_search)
+        recent_actions = filter_actions(
+            recent_operator_actions(context),
+            prefs.command_search,
+            rank_matches=bool(prefs.command_search.strip()),
+            preserve_source_order=True,
+        )
         draw_space(catalog_box, SPACING_SMALL)
         if not prefs.catalog_section:
             _draw_section_root(catalog_box, prefs, recent_actions)
@@ -811,7 +892,12 @@ def _draw_slots_content(layout, prefs, context, menu) -> None:
             )
     elif prefs.catalog_mode == "FAVORITES":
         catalog_box.prop(prefs, "command_search", text="", icon="VIEWZOOM")
-        favorite_actions = filter_actions(_favorite_browser_actions(prefs), prefs.command_search)
+        favorite_actions = filter_actions(
+            _favorite_browser_actions(prefs),
+            prefs.command_search,
+            rank_matches=bool(prefs.command_search.strip()),
+            preserve_source_order=True,
+        )
         draw_space(catalog_box, SPACING_SMALL)
         if not prefs.catalog_section:
             _draw_section_root(catalog_box, prefs, favorite_actions)

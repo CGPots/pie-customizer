@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from collections import deque
 
 
@@ -86,9 +85,12 @@ def normalize_rna_value(property_type: str, is_array: bool, value):
         return set(value)
 
     if is_array:
-        if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        if isinstance(value, (str, bytes)):
             raise TypeError("RNA array value is not iterable")
-        normalized = tuple(value)
+        try:
+            normalized = tuple(value)
+        except TypeError as exc:
+            raise TypeError("RNA array value is not iterable") from exc
         if not all(_is_scalar(item) for item in normalized):
             raise TypeError("RNA array contains a non-literal value")
         return normalized
@@ -178,8 +180,72 @@ def supported_property_owner_path(context, target) -> str:
     scene = _context_member(context, "scene")
     if tool_settings is None and scene is not None:
         tool_settings = _context_member(scene, "tool_settings")
+    scene_tool_settings = _context_member(scene, "tool_settings")
+    tool_settings_path = (
+        "context.scene.tool_settings"
+        if scene_tool_settings is not None
+        and _same_rna_pointer(scene_tool_settings, tool_settings)
+        else "context.tool_settings"
+    )
     if tool_settings is not None and _same_rna_pointer(tool_settings, target):
-        return "context.scene.tool_settings"
+        return tool_settings_path
+
+    sculpt = _context_member(tool_settings, "sculpt")
+    if (
+        sculpt is not None
+        and _rna_identifier(sculpt) == "Sculpt"
+        and _same_rna_pointer(sculpt, target)
+    ):
+        # Keep this path distinct from the pre-1.1.4 compatibility alias for
+        # ``context.scene.tool_settings.sculpt.use_symmetry_x``.  That old path
+        # intentionally targets Mesh Mirror X, while newly captured Sculpt
+        # properties must continue to target Sculpt itself.
+        return "context.tool_settings.sculpt"
+
+    sculpt_brush = _context_member(sculpt, "brush")
+    if (
+        sculpt_brush is not None
+        and _rna_identifier(sculpt_brush) == "Brush"
+        and _same_rna_pointer(sculpt_brush, target)
+    ):
+        return f"{tool_settings_path}.sculpt.brush"
+
+    sculpt_unified_settings = _context_member(sculpt, "unified_paint_settings")
+    if (
+        sculpt_unified_settings is not None
+        and _rna_identifier(sculpt_unified_settings) == "UnifiedPaintSettings"
+        and _same_rna_pointer(sculpt_unified_settings, target)
+    ):
+        return f"{tool_settings_path}.sculpt.unified_paint_settings"
+
+    legacy_unified_settings = _context_member(tool_settings, "unified_paint_settings")
+    if (
+        legacy_unified_settings is not None
+        and _rna_identifier(legacy_unified_settings) == "UnifiedPaintSettings"
+        and _same_rna_pointer(legacy_unified_settings, target)
+    ):
+        return f"{tool_settings_path}.unified_paint_settings"
+
+    for object_name in ("object", "active_object"):
+        active_object = _context_member(context, object_name)
+        if (
+            active_object is not None
+            and _rna_identifier(active_object) == "Object"
+            and _same_rna_pointer(active_object, target)
+        ):
+            return f"context.{object_name}"
+
+    active_object = _context_member(context, "object")
+    active_mesh = _context_member(active_object, "data")
+    if (
+        active_mesh is not None
+        and _rna_identifier(active_mesh) == "Mesh"
+        and _same_rna_pointer(active_mesh, target)
+    ):
+        return "context.object.data"
+
+    if _rna_identifier(target) == "SCULPT_OT_symmetrize":
+        return "context.window_manager.pie_customizer_sculpt_symmetrize"
 
     orientation_slots = _context_member(scene, "transform_orientation_slots")
     try:

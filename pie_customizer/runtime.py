@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Iterable
 
 import bpy
 
 from .availability import menu_matches_context
-from .action_parser import parse_operator_command, parse_property_command
+from .action_parser import (
+    parse_operator_command,
+    parse_property_command,
+    validate_property_path,
+)
 from .localization import t
-from .model import KEYMAP_CONTEXTS
+from .model import KEYMAP_CONTEXT_GROUPS, KEYMAP_CONTEXTS
 from .preset import normalize_preset_items
+from .quick_add_data import SUPPORTED_RNA_PROPERTY_TYPES
 from .shortcuts import is_unsafe_plain_shortcut, normalize_key_event
 
 
@@ -22,17 +28,58 @@ _dynamic_keymaps: list[tuple[bpy.types.KeyMap, bpy.types.KeyMapItem]] = []
 _builtin_icon_names: set[str] | None = None
 LOGGER = logging.getLogger(__name__)
 
+_TOOL_ICON_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
+_PROPERTY_COMPONENT_RE = re.compile(
+    r"^(?P<name>[A-Za-z_]\w*)(?:\[(?P<index>0)\])?$"
+)
+_SCULPT_MIRROR_PROPERTY_RE = re.compile(
+    r"^context\.(?:"
+    r"object\.(?:use_mesh_mirror|data\.use_mirror)_[xyz]"
+    r"|(?:scene\.)?tool_settings\.sculpt\.use_symmetry_[xyz]"
+    r")$"
+)
+_TOOL_FALLBACK_ICON = "TOOL_SETTINGS"
+
 _LEGACY_PROPERTY_PATHS = {
     "context.scene.tool_settings.sculpt.use_symmetry_x": (
         "context.object.data.use_mirror_x"
     ),
 }
 
+_SCULPT_SYMMETRIZE_SETTINGS_PATH = (
+    "context.window_manager.pie_customizer_sculpt_symmetrize"
+)
+
 _OPERATOR_ENUM_ALIASES = {
     ("object.convert", "target"): {
         "GPENCIL": "GREASEPENCIL",
         "GREASEPENCIL": "GPENCIL",
     },
+}
+
+_SCULPT_CONTEXT_BRUSH_PROPERTIES = (
+    ("has_auto_smooth", "auto_smooth_factor"),
+    ("has_normal_weight", "normal_weight"),
+    ("has_pinch_factor", "crease_pinch_factor"),
+    ("has_rake_factor", "rake_factor"),
+    ("has_plane_offset", "plane_offset"),
+    ("has_plane_offset", "plane_trim"),
+    ("has_height", "height"),
+)
+
+_CONFIGURABLE_SCULPT_ACTIONS = {
+    "object.voxel_remesh": (
+        "pie_customizer.voxel_remesh",
+        "sculpt_voxel_remesh",
+    ),
+    "sculpt.dynamic_topology_toggle": (
+        "pie_customizer.dynamic_topology_toggle",
+        "sculpt_dyntopo_toggle",
+    ),
+    "sculpt.symmetrize": (
+        "pie_customizer.symmetrize",
+        "sculpt_symmetrize",
+    ),
 }
 
 
@@ -50,6 +97,13 @@ def ensure_initial_preferences():
         return
     for menu in prefs.pie_menus:
         ensure_menu_shape(menu)
+        migrate_configurable_sculpt_actions(menu)
+        migrate_generic_node_labels(menu)
+        migrate_generic_toolbar_actions(menu)
+        migrate_generic_brush_actions(menu)
+        migrate_sculpt_mirror_icons(menu)
+    migrate_configurable_sculpt_favorites(prefs)
+    migrate_sculpt_mirror_favorites(prefs)
 
 
 def ensure_menu_shape(menu_config):
@@ -68,10 +122,157 @@ def clear_slot(slot):
     slot.enabled = False
     slot.label = ""
     slot.icon = "NONE"
+    slot.tool_icon = ""
     slot.slot_type = "SEPARATOR"
     slot.command = ""
     slot.context_space_type = ""
     slot.operator_context = "INVOKE_DEFAULT"
+
+
+def migrate_configurable_sculpt_actions(menu_config) -> int:
+    """Upgrade Sculpt actions whose useful settings live outside the operator."""
+
+    updated = 0
+    for slot in getattr(menu_config, "slots", ()):
+        if getattr(slot, "slot_type", "") != "OPERATOR":
+            continue
+        command = getattr(slot, "command", "")
+        migrated = configurable_sculpt_command(command)
+        changed = migrated != command
+        if changed:
+            slot.command = migrated
+        operator_context = configurable_sculpt_operator_context(
+            migrated,
+            getattr(slot, "operator_context", "INVOKE_DEFAULT"),
+        )
+        if operator_context != getattr(slot, "operator_context", ""):
+            slot.operator_context = operator_context
+            changed = True
+        if changed:
+            updated += 1
+    return updated
+
+
+def configurable_sculpt_command(command: str) -> str:
+    """Replace a native Sculpt action with its configurable wrapper when safe."""
+
+    try:
+        parsed = parse_operator_command(command)
+    except (AttributeError, TypeError, ValueError):
+        return command
+    replacement = _CONFIGURABLE_SCULPT_ACTIONS.get(parsed.operator_id)
+    if replacement is None:
+        return command
+    if parsed.operator_id != "sculpt.symmetrize" and parsed.kwargs:
+        return command
+    return _format_operator_command(replacement[0], parsed.kwargs)
+
+
+def configurable_sculpt_operator_context(
+    command: str,
+    operator_context: str,
+) -> str:
+    """Open configurable destructive Sculpt actions before executing them."""
+
+    try:
+        operator_id = parse_operator_command(command).operator_id
+    except (AttributeError, TypeError, ValueError):
+        return operator_context
+    if operator_id in {
+        "pie_customizer.voxel_remesh",
+        "pie_customizer.symmetrize",
+    }:
+        return "INVOKE_DEFAULT"
+    return operator_context
+
+
+def migrate_configurable_sculpt_favorites(prefs) -> int:
+    """Upgrade saved catalog favorites to the configurable Sculpt wrappers."""
+
+    from .command_catalog import action_by_id, action_label, catalog_action_group
+    from .localization import effective_language
+
+    updated = 0
+    for favorite in getattr(prefs, "favorite_actions", ()):
+        if getattr(favorite, "slot_type", "") != "OPERATOR":
+            continue
+        try:
+            parsed = parse_operator_command(getattr(favorite, "command", ""))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        replacement = _CONFIGURABLE_SCULPT_ACTIONS.get(parsed.operator_id)
+        if replacement is None:
+            if parsed.operator_id in {
+                "pie_customizer.voxel_remesh",
+                "pie_customizer.symmetrize",
+            }:
+                operator_context = configurable_sculpt_operator_context(
+                    favorite.command,
+                    getattr(favorite, "operator_context", "INVOKE_DEFAULT"),
+                )
+                if operator_context != getattr(favorite, "operator_context", ""):
+                    favorite.operator_context = operator_context
+                    updated += 1
+            continue
+        if parsed.operator_id != "sculpt.symmetrize" and parsed.kwargs:
+            continue
+        operator_id, action_id = replacement
+        action = action_by_id(action_id)
+        favorite.command = _format_operator_command(operator_id, parsed.kwargs)
+        favorite.token = f"CURATED:{action_id}"
+        favorite.kind = "CURATED"
+        favorite.item_id = action_id
+        if action is not None:
+            favorite.group = catalog_action_group(action)
+            favorite.label = action_label(action, effective_language())
+            favorite.description = action.command
+            favorite.icon = action.icon
+        favorite.operator_context = configurable_sculpt_operator_context(
+            favorite.command,
+            getattr(favorite, "operator_context", "INVOKE_DEFAULT"),
+        )
+        updated += 1
+    return updated
+
+
+def sculpt_mirror_property_icon(command: str) -> str:
+    """Return the Blender Mirror icon for Sculpt symmetry axis properties."""
+
+    try:
+        path = parse_property_command(command).path
+    except (AttributeError, TypeError, ValueError):
+        return ""
+    return "MOD_MIRROR" if _SCULPT_MIRROR_PROPERTY_RE.fullmatch(path) else ""
+
+
+def migrate_sculpt_mirror_icons(menu_config) -> int:
+    """Replace the old generic RNA icon without overriding user choices."""
+
+    updated = 0
+    for slot in getattr(menu_config, "slots", ()):
+        if (
+            getattr(slot, "slot_type", "") == "PROPERTY"
+            and getattr(slot, "icon", "") == "RNA"
+            and sculpt_mirror_property_icon(getattr(slot, "command", ""))
+        ):
+            slot.icon = "MOD_MIRROR"
+            updated += 1
+    return updated
+
+
+def migrate_sculpt_mirror_favorites(prefs) -> int:
+    """Upgrade generic icons on saved Sculpt symmetry property favorites."""
+
+    updated = 0
+    for favorite in getattr(prefs, "favorite_actions", ()):
+        if (
+            getattr(favorite, "slot_type", "") == "PROPERTY"
+            and getattr(favorite, "icon", "") == "RNA"
+            and sculpt_mirror_property_icon(getattr(favorite, "command", ""))
+        ):
+            favorite.icon = "MOD_MIRROR"
+            updated += 1
+    return updated
 
 
 def assign_slot_action(
@@ -83,16 +284,581 @@ def assign_slot_action(
     command: str,
     operator_context: str = "INVOKE_DEFAULT",
     context_space_type: str = "",
+    tool_icon: str = "",
 ):
     """Assign one validated action without touching any other pie position."""
 
     slot.enabled = True
     slot.label = label
     slot.icon = icon or "NONE"
+    slot.tool_icon = normalize_tool_icon_name(tool_icon)
     slot.slot_type = slot_type
-    slot.command = command
+    slot.command = (
+        configurable_sculpt_command(command)
+        if slot_type == "OPERATOR"
+        else command
+    )
     slot.context_space_type = context_space_type
-    slot.operator_context = operator_context
+    slot.operator_context = (
+        configurable_sculpt_operator_context(slot.command, operator_context)
+        if slot_type == "OPERATOR"
+        else operator_context
+    )
+
+
+def node_type_label(operator_id: str, kwargs: dict) -> str:
+    """Return Blender's display name for a concrete node.add_node action."""
+
+    if operator_id != "node.add_node":
+        return ""
+    node_type_id = kwargs.get("type")
+    if not isinstance(node_type_id, str) or not node_type_id:
+        return ""
+    try:
+        rna = bpy.types.Node.bl_rna_get_subclass(node_type_id)
+        if rna is None:
+            return ""
+        label = rna.name or node_type_id
+        return bpy.app.translations.pgettext_iface(
+            label,
+            getattr(rna, "translation_context", "*"),
+        )
+    except Exception:
+        return ""
+
+
+def node_type_label_from_command(command: str) -> str:
+    try:
+        parsed = parse_operator_command(normalize_operator_command(command))
+    except (AttributeError, TypeError, ValueError):
+        return ""
+    return node_type_label(parsed.operator_id, parsed.kwargs)
+
+
+def normalize_tool_icon_name(icon_name: str) -> str:
+    """Validate a Blender toolbar icon handle before storing or loading it."""
+
+    icon = str(icon_name or "").strip()
+    return icon if _TOOL_ICON_NAME_RE.fullmatch(icon) else ""
+
+
+def _toolbar_tool_class(space_type: str):
+    try:
+        from bl_ui.space_toolsystem_common import ToolSelectPanelHelper
+
+        return ToolSelectPanelHelper._tool_class_from_space_type(space_type)
+    except Exception:
+        return None
+
+
+def _toolbar_tool_items(tool_class, *, context=None, context_mode: str = ""):
+    """Yield ToolDefs, preferring the currently visible mode when available."""
+
+    try:
+        from bl_ui.space_toolsystem_common import ToolSelectPanelHelper
+    except Exception:
+        return
+
+    if context is not None:
+        try:
+            tools = tool_class.tools_from_context(
+                context,
+                context_mode or None,
+            )
+            yield from ToolSelectPanelHelper._tools_flatten_with_dynamic(
+                tools,
+                context=context,
+            )
+            return
+        except Exception:
+            LOGGER.debug(
+                "Context toolbar discovery failed; falling back to all tools",
+                exc_info=True,
+            )
+
+    try:
+        all_tools = tuple(tool_class.tools_all())
+    except Exception:
+        return
+    preferred_mode = (context_mode or "").upper()
+    if preferred_mode:
+        all_tools = tuple(
+            sorted(
+                all_tools,
+                key=lambda entry: 0 if str(entry[0] or "").upper() == preferred_mode else 1,
+            )
+        )
+    for _mode, tools in all_tools:
+        try:
+            yield from ToolSelectPanelHelper._tools_flatten_with_dynamic(
+                tools,
+                context=None,
+            )
+        except Exception:
+            continue
+
+
+def toolbar_tool_metadata(
+    operator_id: str,
+    kwargs: dict,
+    space_type: str = "VIEW_3D",
+    context=None,
+    context_mode: str = "",
+) -> dict | None:
+    """Resolve the concrete name and native icon behind wm.tool_set_by_id."""
+
+    if operator_id != "wm.tool_set_by_id":
+        return None
+    tool_id = kwargs.get("name")
+    if (
+        not isinstance(tool_id, str)
+        or not tool_id
+        or tool_id.startswith("builtin_brush.")
+    ):
+        return None
+    resolved_space_type = str(kwargs.get("space_type") or space_type or "VIEW_3D")
+    tool_class = _toolbar_tool_class(resolved_space_type)
+    if tool_class is None:
+        return None
+    for item in _toolbar_tool_items(
+        tool_class,
+        context=context,
+        context_mode=context_mode,
+    ):
+        if item is None or getattr(item, "idname", "") != tool_id:
+            continue
+        source_label = str(getattr(item, "label", "") or tool_id)
+        try:
+            label = bpy.app.translations.pgettext_iface(source_label)
+        except Exception:
+            label = source_label
+        return {
+            "idname": tool_id,
+            "label": label,
+            "icon": normalize_tool_icon_name(getattr(item, "icon", "")),
+            "space_type": resolved_space_type,
+        }
+    return None
+
+
+def toolbar_tool_metadata_from_command(
+    command: str,
+    space_type: str = "VIEW_3D",
+    context=None,
+    context_mode: str = "",
+) -> dict | None:
+    try:
+        parsed = parse_operator_command(command)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return toolbar_tool_metadata(
+        parsed.operator_id,
+        parsed.kwargs,
+        space_type,
+        context,
+        context_mode,
+    )
+
+
+def toolbar_tool_fallback_icon(metadata: dict | None) -> str:
+    """Return a built-in fallback for UI controls that cannot draw tool icons."""
+
+    if metadata is None:
+        return ""
+    return safe_icon(_TOOL_FALLBACK_ICON)
+
+
+def tool_icon_value(icon_name: str) -> int:
+    """Load one of Blender's native toolbar icons, returning zero on failure."""
+
+    icon = normalize_tool_icon_name(icon_name)
+    if not icon:
+        return 0
+    try:
+        from bl_ui.space_toolsystem_common import ToolSelectPanelHelper
+
+        return int(ToolSelectPanelHelper._icon_value_from_icon_handle(icon) or 0)
+    except Exception:
+        return 0
+
+
+def icon_draw_kwargs(icon_name: str, tool_icon: str = "") -> dict:
+    """Build UILayout icon arguments with native toolbar-icon support."""
+
+    icon_value = tool_icon_value(tool_icon)
+    if icon_value:
+        return {"icon_value": icon_value}
+    return {"icon": safe_icon(icon_name)}
+
+
+def brush_action_label(operator_id: str, kwargs: dict) -> str:
+    """Return the concrete brush name stored in a brush activation command."""
+
+    if operator_id == "brush.asset_activate":
+        identifier = kwargs.get("relative_asset_identifier")
+        if not isinstance(identifier, str):
+            return ""
+        normalized = identifier.replace("\\", "/").strip("/")
+        marker = "/Brush/"
+        if marker in f"/{normalized}":
+            return f"/{normalized}".split(marker, 1)[1].strip()
+        return ""
+
+    if operator_id == "wm.tool_set_by_id":
+        tool_id = kwargs.get("name")
+        prefix = "builtin_brush."
+        if isinstance(tool_id, str) and tool_id.startswith(prefix):
+            return tool_id[len(prefix) :].strip()
+        return ""
+
+    if operator_id != "paint.brush_select":
+        return ""
+    for property_id, identifier in kwargs.items():
+        if not property_id.endswith("_tool") or not isinstance(identifier, str):
+            continue
+        try:
+            prop = bpy.ops.paint.brush_select.get_rna_type().properties.get(property_id)
+            for item in getattr(prop, "enum_items_static", ()):
+                if item.identifier == identifier:
+                    return bpy.app.translations.pgettext_iface(item.name)
+        except Exception:
+            LOGGER.debug("Brush enum label lookup failed", exc_info=True)
+        return identifier.replace("_", " ").title()
+    return ""
+
+
+def brush_action_label_from_command(command: str) -> str:
+    try:
+        parsed = parse_operator_command(command)
+    except (AttributeError, TypeError, ValueError):
+        return ""
+    return brush_action_label(parsed.operator_id, parsed.kwargs)
+
+
+def brush_action_icon(operator_id: str, kwargs: dict, context_mode: str = "") -> str:
+    """Return the default icon for a concrete sculpt or paint brush action."""
+
+    if not brush_action_label(operator_id, kwargs):
+        return ""
+    if "SCULPT" in (context_mode or "").upper():
+        return "SCULPTMODE_HLT"
+    if operator_id == "brush.asset_activate":
+        identifier = str(kwargs.get("relative_asset_identifier", ""))
+        library = identifier.replace("\\", "/").split("/Brush/", 1)[0]
+        if "sculpt" in library.rsplit("/", 1)[-1].casefold():
+            return "SCULPTMODE_HLT"
+    if operator_id == "paint.brush_select" and any(
+        "sculpt" in property_id.casefold() for property_id in kwargs
+    ):
+        return "SCULPTMODE_HLT"
+    return "BRUSH_DATA"
+
+
+def brush_action_icon_from_command(command: str, context_mode: str = "") -> str:
+    try:
+        parsed = parse_operator_command(command)
+    except (AttributeError, TypeError, ValueError):
+        return ""
+    return brush_action_icon(parsed.operator_id, parsed.kwargs, context_mode)
+
+
+def brush_action_description(command: str) -> str:
+    """Return a localized tooltip for one concrete brush action."""
+
+    label = brush_action_label_from_command(command)
+    if not label:
+        return ""
+    return t(get_preferences(), "brush_action_description").format(name=label)
+
+
+def _sculpt_unified_paint_settings(context):
+    paint = context.tool_settings.sculpt
+    settings = getattr(paint, "unified_paint_settings", None)
+    if settings is not None:
+        return settings
+    return context.tool_settings.unified_paint_settings
+
+
+def _sculpt_size_property(owner, size_mode: str) -> str:
+    if size_mode != "SCENE":
+        return "size"
+    if hasattr(owner, "unprojected_size"):
+        return "unprojected_size"
+    return "unprojected_radius"
+
+
+def capture_sculpt_brush_settings(context) -> dict:
+    """Capture the effective settings shown by Blender's Sculpt RMB panel."""
+
+    paint = context.tool_settings.sculpt
+    brush = paint.brush
+    if brush is None:
+        raise ValueError(t(get_preferences(context), "sculpt_brush_unavailable"))
+    ups = _sculpt_unified_paint_settings(context)
+
+    use_unified_size = bool(getattr(ups, "use_unified_size", False))
+    use_unified_strength = bool(getattr(ups, "use_unified_strength", False))
+    size_owner = ups if use_unified_size else brush
+    strength_owner = ups if use_unified_strength else brush
+    size_mode = str(getattr(size_owner, "use_locked_size", "VIEW"))
+    size_property = _sculpt_size_property(size_owner, size_mode)
+
+    brush_values = {}
+    for property_id in ("use_pressure_size", "use_pressure_strength"):
+        if hasattr(brush, property_id):
+            brush_values[property_id] = bool(getattr(brush, property_id))
+
+    capabilities = getattr(brush, "sculpt_capabilities", None)
+    for capability_id, property_id in _SCULPT_CONTEXT_BRUSH_PROPERTIES:
+        if (
+            capabilities is not None
+            and bool(getattr(capabilities, capability_id, False))
+            and hasattr(brush, property_id)
+        ):
+            brush_values[property_id] = float(getattr(brush, property_id))
+
+    if capabilities is not None and bool(getattr(capabilities, "has_color", False)):
+        use_unified_color = bool(getattr(ups, "use_unified_color", False))
+        color_owner = ups if use_unified_color else brush
+        if hasattr(color_owner, "color"):
+            brush_values["color"] = [float(value) for value in color_owner.color]
+            brush_values["use_unified_color"] = use_unified_color
+        if hasattr(brush, "blend"):
+            brush_values["blend"] = str(brush.blend)
+
+    return {
+        "version": 1,
+        "use_unified_size": use_unified_size,
+        "use_unified_strength": use_unified_strength,
+        "size_mode": size_mode,
+        "size": getattr(size_owner, size_property),
+        "strength": float(strength_owner.strength),
+        "brush": brush_values,
+    }
+
+
+def _apply_rna_value(owner, property_id: str, value) -> bool:
+    if owner is None or not hasattr(owner, property_id):
+        return False
+    try:
+        setattr(owner, property_id, value)
+        return True
+    except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def apply_sculpt_brush_settings(context, settings: dict) -> int:
+    """Apply a previously captured Sculpt RMB settings snapshot."""
+
+    if not isinstance(settings, dict) or settings.get("version") != 1:
+        raise ValueError("Unsupported Sculpt brush settings snapshot")
+    paint = context.tool_settings.sculpt
+    brush = paint.brush
+    if brush is None:
+        raise ValueError(t(get_preferences(context), "sculpt_brush_unavailable"))
+    ups = _sculpt_unified_paint_settings(context)
+
+    use_unified_size = bool(settings.get("use_unified_size", False))
+    use_unified_strength = bool(settings.get("use_unified_strength", False))
+    applied = int(_apply_rna_value(ups, "use_unified_size", use_unified_size))
+    applied += int(
+        _apply_rna_value(ups, "use_unified_strength", use_unified_strength)
+    )
+
+    size_owner = ups if use_unified_size else brush
+    strength_owner = ups if use_unified_strength else brush
+    size_mode = str(settings.get("size_mode", "VIEW"))
+    applied += int(_apply_rna_value(size_owner, "use_locked_size", size_mode))
+    size_property = _sculpt_size_property(size_owner, size_mode)
+    applied += int(_apply_rna_value(size_owner, size_property, settings.get("size")))
+    applied += int(
+        _apply_rna_value(strength_owner, "strength", settings.get("strength"))
+    )
+
+    brush_values = settings.get("brush", {})
+    if isinstance(brush_values, dict):
+        use_unified_color = bool(brush_values.get("use_unified_color", False))
+        if "use_unified_color" in brush_values:
+            applied += int(
+                _apply_rna_value(ups, "use_unified_color", use_unified_color)
+            )
+        for property_id, value in brush_values.items():
+            if property_id in {"use_unified_color", "color"}:
+                continue
+            applied += int(_apply_rna_value(brush, property_id, value))
+        if "color" in brush_values:
+            color_owner = ups if use_unified_color else brush
+            applied += int(_apply_rna_value(color_owner, "color", brush_values["color"]))
+    return applied
+
+
+def sculpt_brush_settings_summary(settings: dict) -> str:
+    """Return a compact localized summary for the Quick Add dialog."""
+
+    size = settings.get("size", "-")
+    if isinstance(size, float):
+        size = f"{size:.4g}"
+    strength = settings.get("strength", "-")
+    if isinstance(strength, (int, float)):
+        strength = f"{strength:.3g}"
+    smooth = settings.get("brush", {}).get("auto_smooth_factor")
+    smooth_text = "-" if smooth is None else f"{smooth:.3g}"
+    return t(get_preferences(), "sculpt_brush_settings_summary").format(
+        size=size,
+        strength=strength,
+        smooth=smooth_text,
+    )
+
+
+def migrate_generic_node_labels(menu_config) -> int:
+    """Replace legacy Add Node labels while preserving custom slot names."""
+
+    generic_labels = {"Add Node"}
+    try:
+        operator_rna = bpy.ops.node.add_node.get_rna_type()
+        operator_label = operator_rna.name or "Add Node"
+        generic_labels.add(operator_label)
+        generic_labels.add(
+            bpy.app.translations.pgettext_iface(
+                operator_label,
+                getattr(operator_rna, "translation_context", "*"),
+            )
+        )
+    except Exception:
+        LOGGER.debug("Node label migration could not inspect node.add_node", exc_info=True)
+
+    updated = 0
+    for slot in getattr(menu_config, "slots", ()):
+        if (
+            not getattr(slot, "enabled", False)
+            or getattr(slot, "slot_type", "") != "OPERATOR"
+            or getattr(slot, "label", "") not in generic_labels
+        ):
+            continue
+        label = node_type_label_from_command(getattr(slot, "command", ""))
+        if not label:
+            continue
+        slot.label = label
+        updated += 1
+    return updated
+
+
+def migrate_generic_brush_actions(menu_config) -> int:
+    """Repair labels and fallback icons created by older Quick Add versions."""
+
+    generic_labels = {
+        "Activate Brush Asset",
+        "Brush Select",
+        "Set Tool by Name",
+    }
+    for operator_id in (
+        "brush.asset_activate",
+        "paint.brush_select",
+        "wm.tool_set_by_id",
+    ):
+        try:
+            module_name, operator_name = operator_id.split(".", 1)
+            operator_rna = getattr(getattr(bpy.ops, module_name), operator_name).get_rna_type()
+            operator_label = operator_rna.name or ""
+            if operator_label:
+                generic_labels.add(operator_label)
+                generic_labels.add(
+                    bpy.app.translations.pgettext_iface(
+                        operator_label,
+                        getattr(operator_rna, "translation_context", "*"),
+                    )
+                )
+        except Exception:
+            LOGGER.debug(
+                "Brush label migration could not inspect %s",
+                operator_id,
+                exc_info=True,
+            )
+
+    updated = 0
+    for slot in getattr(menu_config, "slots", ()):
+        if (
+            not getattr(slot, "enabled", False)
+            or getattr(slot, "slot_type", "") != "OPERATOR"
+        ):
+            continue
+        label = brush_action_label_from_command(getattr(slot, "command", ""))
+        if not label:
+            continue
+        target_icon = brush_action_icon_from_command(getattr(slot, "command", ""))
+        changed = False
+        if getattr(slot, "label", "") in generic_labels:
+            slot.label = label
+            changed = True
+        current_icon = getattr(slot, "icon", "NONE")
+        replaceable_icons = {"PLAY"}
+        if target_icon == "SCULPTMODE_HLT":
+            replaceable_icons.add("BRUSH_DATA")
+        if target_icon and current_icon in replaceable_icons:
+            slot.icon = target_icon
+            changed = True
+        if changed:
+            updated += 1
+    return updated
+
+
+def migrate_generic_toolbar_actions(menu_config) -> int:
+    """Repair generic wm.tool_set_by_id labels and preserve native tool icons."""
+
+    generic_labels = {"Set Tool by Name"}
+    try:
+        operator_rna = bpy.ops.wm.tool_set_by_id.get_rna_type()
+        operator_label = operator_rna.name or "Set Tool by Name"
+        generic_labels.add(operator_label)
+        generic_labels.add(
+            bpy.app.translations.pgettext_iface(
+                operator_label,
+                getattr(operator_rna, "translation_context", "*"),
+            )
+        )
+    except Exception:
+        LOGGER.debug(
+            "Toolbar label migration could not inspect wm.tool_set_by_id",
+            exc_info=True,
+        )
+
+    updated = 0
+    for slot in getattr(menu_config, "slots", ()):
+        if (
+            not getattr(slot, "enabled", False)
+            or getattr(slot, "slot_type", "") != "OPERATOR"
+        ):
+            continue
+        metadata = toolbar_tool_metadata_from_command(
+            getattr(slot, "command", ""),
+            getattr(slot, "context_space_type", "") or "VIEW_3D",
+        )
+        if metadata is None:
+            continue
+        changed = False
+        if getattr(slot, "label", "") in generic_labels:
+            slot.label = metadata["label"]
+            changed = True
+        native_icon = metadata.get("icon", "")
+        current_icon = getattr(slot, "icon", "NONE")
+        existing_tool_icon = getattr(slot, "tool_icon", "")
+        automatic_icon = current_icon in {"NONE", "PLAY", _TOOL_FALLBACK_ICON}
+        if (
+            native_icon
+            and (existing_tool_icon or automatic_icon)
+            and existing_tool_icon != native_icon
+        ):
+            slot.tool_icon = native_icon
+            changed = True
+        if native_icon and current_icon in {"NONE", "PLAY"}:
+            slot.icon = toolbar_tool_fallback_icon(metadata)
+            changed = True
+        if not getattr(slot, "context_space_type", ""):
+            slot.context_space_type = metadata["space_type"]
+            changed = True
+        if changed:
+            updated += 1
+    return updated
 
 
 def rebuild_dynamic_menus(context=None):
@@ -138,13 +904,17 @@ def rebuild_dynamic_menus(context=None):
             for menu_class in (menu_cls, list_menu_cls):
                 bpy.utils.register_class(menu_class)
                 registered_classes.append(menu_class)
-        except Exception as exc:
+        except Exception:
             LOGGER.exception("Failed to register dynamic menu %s", menu_id)
             for menu_class in reversed(registered_classes):
                 try:
                     bpy.utils.unregister_class(menu_class)
                 except Exception:
-                    pass
+                    LOGGER.debug(
+                        "Dynamic menu rollback could not unregister %s",
+                        menu_class.__name__,
+                        exc_info=True,
+                    )
             continue
 
         _dynamic_menu_classes.extend(registered_classes)
@@ -161,14 +931,18 @@ def unregister_dynamic_menus():
         try:
             keymap.keymap_items.remove(keymap_item)
         except Exception:
-            pass
+            LOGGER.debug("Could not remove a dynamic keymap item", exc_info=True)
     _dynamic_keymaps.clear()
 
     for menu_cls in reversed(_dynamic_menu_classes):
         try:
             bpy.utils.unregister_class(menu_cls)
         except Exception:
-            pass
+            LOGGER.debug(
+                "Could not unregister dynamic menu %s",
+                menu_cls.__name__,
+                exc_info=True,
+            )
     _dynamic_menu_classes.clear()
 
 
@@ -201,14 +975,30 @@ def menu_config_for_id(prefs, menu_id: str):
     return None
 
 
-def keymap_tuple(menu_config):
+def keymap_tuples(menu_config):
     if menu_config.keymap_context == "CUSTOM":
         return (
-            menu_config.custom_keymap_name or "3D View",
-            menu_config.custom_space_type or "EMPTY",
-            menu_config.custom_region_type or "WINDOW",
+            (
+                menu_config.custom_keymap_name or "3D View",
+                menu_config.custom_space_type or "EMPTY",
+                menu_config.custom_region_type or "WINDOW",
+            ),
         )
-    return KEYMAP_CONTEXTS.get(menu_config.keymap_context, KEYMAP_CONTEXTS["VIEW_3D"])
+    grouped = KEYMAP_CONTEXT_GROUPS.get(menu_config.keymap_context)
+    if grouped is not None:
+        return grouped
+    return (
+        KEYMAP_CONTEXTS.get(
+            menu_config.keymap_context,
+            KEYMAP_CONTEXTS["VIEW_3D"],
+        ),
+    )
+
+
+def keymap_tuple(menu_config):
+    """Return the first keymap tuple for compatibility with older callers."""
+
+    return keymap_tuples(menu_config)[0]
 
 
 def run_operator_command(command: str, operator_context: str):
@@ -352,7 +1142,15 @@ def run_property_command(command: str, context, required_space_type: str = ""):
             )
     parsed = parse_property_command(command)
     path = _LEGACY_PROPERTY_PATHS.get(parsed.path, parsed.path)
-    owner, attribute = _resolve_property_owner(path, context)
+    symmetrize_prefix = f"{_SCULPT_SYMMETRIZE_SETTINGS_PATH}."
+    if path.startswith(symmetrize_prefix):
+        attribute = path[len(symmetrize_prefix) :]
+        if not attribute.isidentifier():
+            raise ValueError("Invalid Sculpt Symmetrize property path")
+        owner = context.window_manager.operator_properties_last("sculpt.symmetrize")
+    else:
+        owner, attribute = _resolve_property_owner(path, context)
+    _validate_writable_rna_property(owner, attribute)
     if parsed.has_value:
         setattr(owner, attribute, parsed.value)
         return {"FINISHED"}
@@ -389,6 +1187,7 @@ def serialize_menus(prefs) -> list[dict]:
                         "enabled": slot.enabled,
                         "label": slot.label,
                         "icon": slot.icon,
+                        "tool_icon": slot.tool_icon,
                         "slot_type": slot.slot_type,
                         "command": slot.command,
                         "context_space_type": slot.context_space_type,
@@ -433,10 +1232,16 @@ def load_menus(prefs, items: Iterable[dict], replace: bool):
             slot.enabled = bool(slot_data.get("enabled", True))
             slot.label = slot_data.get("label", "Action")
             slot.icon = slot_data.get("icon", "NONE")
+            slot.tool_icon = normalize_tool_icon_name(slot_data.get("tool_icon", ""))
             slot.slot_type = slot_data.get("slot_type", "SEPARATOR")
             slot.command = slot_data.get("command", "")
             slot.context_space_type = slot_data.get("context_space_type", "")
             slot.operator_context = slot_data.get("operator_context", "INVOKE_DEFAULT")
+        migrate_generic_node_labels(menu)
+        migrate_generic_toolbar_actions(menu)
+        migrate_generic_brush_actions(menu)
+        migrate_sculpt_mirror_icons(menu)
+        migrate_configurable_sculpt_actions(menu)
 
 
 def _normalize_imported_commands(items: list[dict]) -> list[dict]:
@@ -447,6 +1252,8 @@ def _normalize_imported_commands(items: list[dict]) -> list[dict]:
             command = slot["command"]
             if slot["slot_type"] == "OPERATOR" and command:
                 command = normalize_operator_command(command)
+            elif slot["slot_type"] == "PROPERTY" and command:
+                parse_property_command(command)
             slots.append({**slot, "command": command})
         normalized.append({**item, "slots": slots})
     return normalized
@@ -500,32 +1307,43 @@ def _register_keymap(keyconfig, menu_config, menu_id: str):
     ):
         return f"{menu_config.name}: {t(prefs, 'shortcut_requires_modifier')}"
 
-    keymap_name, space_type, region_type = keymap_tuple(menu_config)
-    keymap = keyconfig.keymaps.get(keymap_name)
-    if keymap is None:
-        keymap = keyconfig.keymaps.new(
-            name=keymap_name,
-            space_type=space_type,
-            region_type=region_type,
-        )
-
+    registered = []
     try:
-        keymap_item = keymap.keymap_items.new(
-            "wm.call_menu_pie",
-            key_type,
-            menu_config.event_value,
-            ctrl=menu_config.ctrl,
-            shift=menu_config.shift,
-            alt=menu_config.alt,
-            oskey=menu_config.oskey,
-        )
-        keymap_item.properties.name = menu_id
-        keymap_item.active = True
-        _dynamic_keymaps.append((keymap, keymap_item))
+        for keymap_name, space_type, region_type in keymap_tuples(menu_config):
+            keymap = keyconfig.keymaps.get(keymap_name)
+            if keymap is None:
+                keymap = keyconfig.keymaps.new(
+                    name=keymap_name,
+                    space_type=space_type,
+                    region_type=region_type,
+                )
+
+            keymap_item = keymap.keymap_items.new(
+                "wm.call_menu_pie",
+                key_type,
+                menu_config.event_value,
+                ctrl=menu_config.ctrl,
+                shift=menu_config.shift,
+                alt=menu_config.alt,
+                oskey=menu_config.oskey,
+            )
+            keymap_item.properties.name = menu_id
+            keymap_item.active = True
+            registered.append((keymap, keymap_item))
     except Exception as exc:
+        for keymap, keymap_item in reversed(registered):
+            try:
+                keymap.keymap_items.remove(keymap_item)
+            except Exception:
+                LOGGER.debug(
+                    "Shortcut rollback could not remove a keymap item",
+                    exc_info=True,
+                )
         message = f"{menu_config.name}: {t(prefs, 'keymap_failed')}: {exc}"
         LOGGER.exception("Failed to register shortcut for %s", menu_id)
         return message
+
+    _dynamic_keymaps.extend(registered)
 
     return None
 
@@ -572,7 +1390,10 @@ def _draw_slot(layout, slot, context):
         layout.separator()
         return
 
-    icon = safe_icon(slot.icon)
+    icon_kwargs = icon_draw_kwargs(
+        slot.icon,
+        getattr(slot, "tool_icon", ""),
+    )
     prefs = get_preferences(context)
     label = slot.label or slot.command or t(prefs, "label")
 
@@ -580,12 +1401,27 @@ def _draw_slot(layout, slot, context):
         try:
             parsed = parse_operator_command(normalize_operator_command(slot.command))
             layout.operator_context = slot.operator_context
-            operator = layout.operator(parsed.operator_id, text=label, icon=icon)
+            if brush_action_label(parsed.operator_id, parsed.kwargs):
+                operator = layout.operator(
+                    "pie_customizer.run_action",
+                    text=label,
+                    **icon_kwargs,
+                )
+                operator.action_type = "OPERATOR"
+                operator.command = slot.command
+                operator.operator_context = slot.operator_context
+                operator.tooltip = brush_action_description(slot.command)
+                return
+            operator = layout.operator(parsed.operator_id, text=label, **icon_kwargs)
             for name, value in parsed.kwargs.items():
                 setattr(operator, name, value)
             return
         except Exception:
-            operator = layout.operator("pie_customizer.run_action", text=label, icon=icon)
+            operator = layout.operator(
+                "pie_customizer.run_action",
+                text=label,
+                **icon_kwargs,
+            )
             operator.action_type = "OPERATOR"
             operator.command = slot.command
             operator.operator_context = slot.operator_context
@@ -596,14 +1432,18 @@ def _draw_slot(layout, slot, context):
         nested_menu = menu_config_for_id(prefs, menu_id)
         nested_list_id = list_menu_id_for(nested_menu) if nested_menu is not None else ""
         if nested_menu is not None and nested_menu.enabled and hasattr(bpy.types, nested_list_id):
-            layout.menu(nested_list_id, text=label, icon=icon)
+            layout.menu(nested_list_id, text=label, **icon_kwargs)
         elif menu_id and hasattr(bpy.types, menu_id):
-            layout.menu(menu_id, text=label, icon=icon)
+            layout.menu(menu_id, text=label, **icon_kwargs)
         else:
             layout.label(text=label, icon="ERROR")
         return
 
-    operator = layout.operator("pie_customizer.run_action", text=label, icon=icon)
+    operator = layout.operator(
+        "pie_customizer.run_action",
+        text=label,
+        **icon_kwargs,
+    )
     operator.action_type = slot.slot_type
     operator.command = slot.command
     operator.operator_context = slot.operator_context
@@ -628,17 +1468,60 @@ def draw_menu_as_list(layout, menu_config, context):
 
 
 def _resolve_property_owner(path: str, context):
-    prefs = get_preferences(context)
-    parts = path.split(".")
-    if parts[:2] == ["bpy", "context"]:
-        parts = ["context", *parts[2:]]
-    if not parts or parts[0] != "context":
-        raise ValueError(t(prefs, "context_property_required"))
+    """Resolve an allow-listed path through Blender RNA pointer properties."""
 
-    target = context
-    for part in parts[1:-1]:
-        target = getattr(target, part)
+    normalized = validate_property_path(path)
+    parts = normalized.split(".")
+    target = getattr(context, parts[1], None)
+    if target is None:
+        raise ValueError(f"Property owner {'.'.join(parts[:2])!r} is unavailable")
+
+    for component in parts[2:-1]:
+        match = _PROPERTY_COMPONENT_RE.fullmatch(component)
+        if match is None:
+            raise ValueError(f"Invalid property path component: {component!r}")
+        attribute = match.group("name")
+        descriptor = _rna_property_descriptor(target, attribute)
+        expected_type = "COLLECTION" if match.group("index") is not None else "POINTER"
+        if descriptor is None or getattr(descriptor, "type", "") != expected_type:
+            raise ValueError(
+                f"Property path component {attribute!r} is not an RNA {expected_type.lower()}"
+            )
+        target = getattr(target, attribute)
+        if match.group("index") is not None:
+            try:
+                target = target[0]
+            except (IndexError, KeyError, TypeError) as exc:
+                raise ValueError(f"Property collection {attribute!r} is empty") from exc
+        if target is None:
+            raise ValueError(f"Property path component {attribute!r} is unavailable")
+
     return target, parts[-1]
+
+
+def _rna_property_descriptor(owner, attribute: str):
+    rna = getattr(owner, "bl_rna", None)
+    properties = getattr(rna, "properties", None)
+    if properties is None:
+        return None
+    try:
+        return properties.get(attribute)
+    except (AttributeError, KeyError, TypeError):
+        return None
+
+
+def _validate_writable_rna_property(owner, attribute: str):
+    """Reject Python attributes, pointers, collections, and read-only RNA."""
+
+    descriptor = _rna_property_descriptor(owner, attribute)
+    if descriptor is None:
+        raise ValueError(f"Unknown Blender property: {attribute!r}")
+    property_type = getattr(descriptor, "type", "")
+    if property_type not in SUPPORTED_RNA_PROPERTY_TYPES:
+        raise ValueError(f"Unsupported Blender property type: {property_type or 'unknown'}")
+    if bool(getattr(descriptor, "is_readonly", False)):
+        raise ValueError(f"Blender property {attribute!r} is read-only")
+    return descriptor
 
 
 def safe_icon(icon_name: str) -> str:

@@ -169,3 +169,122 @@ guides at deeper levels. The hierarchy UI and aligned selection layout were
 visually reviewed in Blender 5.2 on macOS. Hierarchy registration and shared
 reference behavior were also checked in Blender 4.2, 4.5, and 5.2. Nested
 rows use indentation only, without connector glyphs or continuation lines.
+
+## Version 1.1.4 Addendum
+
+The compact shortcut dialog now exposes the editor keymap used by each pie
+menu. A menu can register its shortcut in the 3D View, the Node Editor, or both
+at once. The combined option creates two add-on-owned keymap items that point to
+the same dynamic menu class; unregistering or rebuilding removes both without
+touching foreign keymap entries. Blender's shared Node Editor keymap covers the
+Shader Editor, Geometry Nodes, Compositor, and other node-based editors.
+The shared Node Editor right-click menu also receives a final `Pie Customizer
+Settings` entry, matching the existing 3D View context-menu shortcut.
+Uncatalogued operators captured from the Node Editor now receive Blender's
+`NODETREE` icon instead of the generic `PLAY` fallback; the icon remains
+editable in the Quick Add dialog.
+Quick Add also resolves the concrete `node.add_node(type=...)` RNA type and
+uses its translated Blender name instead of the generic `Add Node` operator
+name. Existing slots still carrying the generic name are migrated when the
+add-on loads or a preset is imported; manually customized labels are preserved.
+
+Brush buttons captured through Quick Add now resolve the concrete brush name
+from Blender's asset identifier instead of retaining the generic `Activate
+Brush Asset` operator name. New Sculpt brush slots suggest the
+`SCULPTMODE_HLT` icon, while paint brushes retain `BRUSH_DATA`, and both use a
+localized tooltip containing the brush name. Existing auto-generated brush
+slots using the generic label or an earlier automatic icon are migrated on
+load and import, while custom labels and icons remain unchanged. The same
+behavior was checked against legacy built-in brush tools in Blender 4.2 and
+brush assets in Blender 4.5 and 5.2.
+
+The Sculpt right-click panel now appends `Add Current Brush to Pie Customizer`
+and `Pie Customizer Settings`. Adding a brush stores a versioned settings
+snapshot together with its activation command. The snapshot respects Blender's
+Unified Size and Unified Strength owners and restores size mode/value,
+strength, pressure toggles, Auto Smooth, and the other capability-dependent
+values displayed by Blender's Sculpt context panel. Registration, cleanup,
+capture, tooltip drawing, and settings restoration were checked in Blender
+4.2.21, 4.5.11, and 5.2.0.
+
+Individual controls in Sculpt's Brush Settings panel are also valid Quick Add
+property sources. Brush RNA values use the stable
+`context.scene.tool_settings.sculpt.brush` path. Unified Size, Strength, and
+Size Unit resolve to `sculpt.unified_paint_settings` in Blender 5.2 and the
+legacy `tool_settings.unified_paint_settings` owner in Blender 4.2/4.5.
+Numeric values, enums, and boolean toggles were captured and assigned through
+the standard button context menu in all three tested versions.
+
+Sculpt's Symmetry and Options popovers are supported as Quick Add sources as
+well. The allow-list distinguishes active Mesh properties (`Mirror X/Y/Z`) from
+Sculpt properties (`Lock`, `Tiling`, `Feather`, `Tile Offset`, Symmetrize
+Direction, Fast Navigate, Delay Viewport Updates, and Use Deform Only).
+`Radial` belongs to Sculpt in Blender 4.2/4.5 and moved to Mesh in Blender 5.2;
+both paths are supported. Blender exposes the XYZ vector controls as one RNA
+array, so a pie action restores the complete captured XYZ value. The
+Symmetrize Merge Distance field uses Blender's last-operation settings owner.
+Newly captured Sculpt paths use `context.tool_settings.sculpt`, keeping them
+separate from the legacy Mirror X compatibility alias described above.
+The X/Y/Z buttons displayed directly in Sculpt's main header are a separate
+Blender API surface: they use `Object.use_mesh_mirror_x/y/z` instead of the
+Mesh properties shown inside the popover. Quick Add accepts those three active
+Object properties explicitly while continuing to reject unrelated Object
+fields. Capture, menu injection, and toggle execution passed in Blender 4.2,
+4.5, and 5.2.
+
+The action browser now derives built-in node actions from Blender's registered
+`Shift+A` menu modules instead of exposing only the generic `node.add_node`
+operator. Discovery is version-aware and groups Geometry, Shader, Compositor,
+Texture, and shared nodes separately. Paired simulation, repeat, for-each, and
+closure nodes are represented by the matching zone operator available in that
+Blender version. User node groups and asset-library groups are intentionally
+excluded because they are tied to a particular file or asset library.
+
+Legacy presets without `keymap_context` still default to `VIEW_3D`. The new
+`VIEW_3D_NODE_EDITOR` value survives JSON export/import and is validated before
+existing menu data is replaced. Registration, preset round trips, cleanup, and
+the existing five trigger types were checked in Blender 4.2.21, 4.5.11, and
+5.2.0 LTS.
+
+The exhaustive node-catalog smoke test found and validated 438 assignable
+actions in Blender 4.2.21, 473 in Blender 4.5.11, and 545 in Blender 5.2.0.
+Every regular node action was instantiated in a compatible node tree; catalog
+search, pie-slot assignment, command normalization, and direct menu drawing
+were also checked.
+
+Voxel Remesh now uses an add-on wrapper because Blender stores its useful
+settings on the active Mesh rather than on `object.voxel_remesh`. The wrapper
+can save Voxel Size, Adaptivity, Fix Poles, Preserve Volume, and Preserve
+Attributes per pie button. It applies only arguments explicitly enabled in the
+Parameters dialog, so an unconfigured button keeps the current Mesh settings.
+Dynamic Topology and Symmetrize use the same pattern for their external Sculpt
+settings. Their schemas, partial-setting behavior, legacy slot/favorite
+migration, catalog deduplication, and Parameters buttons passed in Blender
+4.2.21, 4.5.11, and 5.2.0.
+
+Voxel Remesh pie actions now run with `INVOKE_DEFAULT` and open a compact
+pre-execution dialog. Explicit per-button values remain intact; omitted values
+are filled from the active Mesh before the dialog opens. Existing native and
+wrapper-based slots and favorites are migrated to the invoke context.
+
+### Toolbar Tool Audit
+
+Quick Add now recognizes `wm.tool_set_by_id` as a workspace-tool selector
+rather than treating every left-toolbar button as the same generic operator.
+The resolver reads Blender's version-specific `ToolDef` metadata for the
+current editor and mode, uses the translated concrete label, and stores the
+native toolbar icon handle separately from the user's editable built-in icon.
+Pie buttons draw that native icon through `icon_value`; choosing a replacement
+in Pie Customizer clears the native handle and keeps the user's choice.
+
+Existing slots named `Set Tool by Name` are migrated on add-on load and preset
+import. Custom labels remain unchanged, while missing or former play-triangle
+fallbacks receive a neutral built-in settings icon for UI surfaces that cannot
+draw custom icon handles. The native tool icon remains available in the pie
+menu and selected-slot controls.
+
+The automated toolbar audit resolved every enumerated ToolDef to the expected
+name and icon and loaded every unique native icon file. It covered 420 toolbar
+entries and 100 icons in Blender 4.2.21, 396 entries and 98 icons in Blender
+4.5.11, and 426 entries and 103 icons in Blender 5.2.0 across the 3D View,
+Image Editor, Node Editor, and Sequencer.

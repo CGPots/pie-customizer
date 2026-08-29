@@ -7,9 +7,12 @@ from pie_customizer.command_catalog import SEARCH_ACTIONS, catalog_action_group
 from pie_customizer.discovery import (
     BrowserAction,
     _modifier_actions_from_enum_items,
+    _node_group_for_sources,
+    _node_signature_language,
     broad_category_for_action,
     brush_asset_catalog_supported,
     brush_asset_group,
+    brush_catalog_action_icon,
     canonical_operator_group,
     discover_operator_actions,
     filter_actions,
@@ -23,10 +26,37 @@ from pie_customizer.discovery import (
     operator_identifier_to_id,
     operator_group_items,
     operator_is_catalog_safe,
+    prepare_search_actions,
+    search_match_kind,
 )
+from pie_customizer import discovery
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_node_discovery_helpers_keep_sources_and_language_stable(self):
+        self.assertEqual(_node_group_for_sources({"node_geometry"}), "node_geometry")
+        self.assertEqual(
+            _node_group_for_sources({"node_geometry", "node_shader"}),
+            "node_shared",
+        )
+        self.assertEqual(_node_signature_language(((5, 2, 0), "ru_RU", True)), "RU")
+        self.assertEqual(_node_signature_language(((5, 2, 0), "ru", True)), "RU")
+        self.assertEqual(_node_signature_language(((5, 2, 0), "ru_RU", False)), "EN")
+
+    def test_node_type_actions_are_in_nodes_category(self):
+        action = BrowserAction(
+            "NODE_TYPE:GeometryNodeMeshCircle",
+            "NODE_TYPE",
+            "GeometryNodeMeshCircle",
+            "node_geometry",
+            "Mesh Circle",
+            "",
+            "node.add_node(type='GeometryNodeMeshCircle')",
+            "NODETREE",
+            "OPERATOR",
+        )
+        self.assertEqual(broad_category_for_action(action), "NODES")
+
     def test_operator_discovery_uses_enabled_addons_as_cache_key(self):
         with (
             patch(
@@ -148,6 +178,16 @@ class DiscoveryTest(unittest.TestCase):
         for brush_name, expected in cases.items():
             with self.subTest(brush_name=brush_name):
                 self.assertEqual(brush_asset_group(library, brush_name), expected)
+
+    def test_sculpt_brushes_use_the_sculpt_mode_icon(self):
+        self.assertEqual(
+            brush_catalog_action_icon("sculpt_brushes_general"),
+            "SCULPTMODE_HLT",
+        )
+        self.assertEqual(
+            brush_catalog_action_icon("paint_brushes_texture"),
+            "BRUSH_DATA",
+        )
 
     def test_brush_asset_libraries_use_correct_domains(self):
         cases = {
@@ -275,6 +315,98 @@ class DiscoveryTest(unittest.TestCase):
             filter_actions(actions, "delete", rank_matches=True),
             (actions[1], actions[0], actions[2]),
         )
+
+    def test_dotted_query_prefers_exact_and_prefix_technical_ids(self):
+        actions = (
+            BrowserAction("noise", "OPERATOR", "object.mesh_picker", "object", "Mesh Picker", "", "object.mesh_picker()", "NONE", "OPERATOR"),
+            BrowserAction("broad", "OPERATOR", "object.prepare_mesh", "object", "Prepare", "", "object.prepare_mesh()", "NONE", "OPERATOR"),
+            BrowserAction("prefix", "OPERATOR", "mesh.primitive_cube_add", "mesh", "Add Cube", "", "mesh.primitive_cube_add()", "NONE", "OPERATOR"),
+            BrowserAction("exact", "OPERATOR", "mesh.p", "mesh", "Technical Exact", "", "mesh.p()", "NONE", "OPERATOR"),
+        )
+        self.assertEqual(
+            filter_actions(actions, "mesh.p", rank_matches=True),
+            (actions[3], actions[2], actions[0], actions[1]),
+        )
+        self.assertEqual(
+            filter_actions(actions, "bpy.ops.mesh.p", rank_matches=True),
+            (actions[3], actions[2]),
+        )
+
+    def test_short_queries_skip_broad_metadata_matches(self):
+        actions = (
+            BrowserAction("prefix", "OPERATOR", "mesh.subdivide", "mesh", "Subdivide", "", "mesh.subdivide()", "NONE", "OPERATOR"),
+            BrowserAction("metadata", "OPERATOR", "object.example", "object", "Example", "Subtle surface operation", "object.example()", "NONE", "OPERATOR"),
+        )
+        self.assertEqual(
+            filter_actions(actions, "su", rank_matches=True),
+            (actions[0],),
+        )
+
+    def test_short_query_limit_keeps_the_browser_page_count_useful(self):
+        actions = tuple(
+            BrowserAction(str(index), "OPERATOR", f"object.select_{index}", "object", f"Select {index}", "", f"object.select_{index}()", "NONE", "OPERATOR")
+            for index in range(50)
+        )
+        self.assertEqual(
+            len(
+                filter_actions(
+                    actions,
+                    "s",
+                    rank_matches=True,
+                    short_query_limit=36,
+                )
+            ),
+            36,
+        )
+
+    def test_rank_only_search_preserves_source_order_inside_each_rank(self):
+        actions = (
+            BrowserAction("first", "OPERATOR", "mesh.delete_edges", "mesh", "Delete Edges", "", "mesh.delete_edges()", "NONE", "OPERATOR"),
+            BrowserAction("exact", "OPERATOR", "object.delete", "object", "Delete", "", "object.delete()", "NONE", "OPERATOR"),
+            BrowserAction("second", "OPERATOR", "outliner.delete_objects", "outliner", "Delete Objects", "", "outliner.delete_objects()", "NONE", "OPERATOR"),
+        )
+        self.assertEqual(
+            filter_actions(
+                actions,
+                "delete",
+                rank_matches=True,
+                preserve_source_order=True,
+            ),
+            (actions[1], actions[0], actions[2]),
+        )
+
+    def test_repeated_labels_are_deferred_after_two_results(self):
+        delete_actions = tuple(
+            BrowserAction(str(index), "OPERATOR", f"group_{index}.delete", f"group_{index}", "Delete", "", f"group_{index}.delete()", "NONE", "OPERATOR")
+            for index in range(5)
+        )
+        varied = (
+            BrowserAction("edges", "OPERATOR", "mesh.delete_edges", "mesh", "Delete Edges", "", "mesh.delete_edges()", "NONE", "OPERATOR"),
+            BrowserAction("dissolve", "OPERATOR", "mesh.dissolve", "mesh", "Dissolve", "Delete geometry", "mesh.dissolve()", "NONE", "OPERATOR"),
+        )
+        results = filter_actions(
+            delete_actions + varied,
+            "delete",
+            rank_matches=True,
+            diversify_labels=True,
+        )
+        self.assertEqual(results[:4], delete_actions[:2] + varied)
+        self.assertEqual(results[4:], delete_actions[2:])
+
+    def test_search_match_kind_explains_description_and_fuzzy_results(self):
+        details = BrowserAction("details", "OPERATOR", "export_anim.bvh", "export_anim", "Export BVH", "Export XYZ coordinates", "export_anim.bvh()", "NONE", "OPERATOR")
+        fuzzy = BrowserAction("fuzzy", "OPERATOR", "preferences.keymap_show", "preferences", "Open Default Keyboard Shortcuts", "", "preferences.keymap_show()", "NONE", "OPERATOR")
+        self.assertEqual(search_match_kind(details, "xyz"), "DETAILS")
+        self.assertEqual(search_match_kind(fuzzy, "odks"), "FUZZY")
+
+    def test_prepared_search_index_is_reused_across_queries(self):
+        action = BrowserAction("1", "OPERATOR", "mesh.bevel", "mesh", "Bevel", "Chamfer edges", "mesh.bevel()", "NONE", "OPERATOR")
+        discovery._search_fields.cache_clear()
+        prepare_search_actions((action,))
+        misses = discovery._search_fields.cache_info().misses
+        filter_actions((action,), "bevel", rank_matches=True)
+        filter_actions((action,), "mesh.b", rank_matches=True)
+        self.assertEqual(discovery._search_fields.cache_info().misses, misses)
 
     def test_visible_label_prefix_beats_hidden_operator_prefix(self):
         actions = (

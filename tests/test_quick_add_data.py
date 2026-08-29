@@ -147,6 +147,79 @@ class QuickAddDataTests(unittest.TestCase):
             "context.scene.transform_orientation_slots[0]",
         )
 
+    def test_accepts_sculpt_brush_and_versioned_unified_settings(self):
+        brush = Pointer(rna_identifier="Brush")
+        unified = Pointer(rna_identifier="UnifiedPaintSettings")
+        sculpt = Pointer(
+            rna_identifier="Sculpt",
+            brush=brush,
+            unified_paint_settings=unified,
+        )
+        tool_settings = Pointer(sculpt=sculpt)
+        scene = Pointer(tool_settings=tool_settings)
+        context = Context(scene=scene, tool_settings=tool_settings)
+
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(context, sculpt),
+            "context.tool_settings.sculpt",
+        )
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(context, brush),
+            "context.scene.tool_settings.sculpt.brush",
+        )
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(context, unified),
+            "context.scene.tool_settings.sculpt.unified_paint_settings",
+        )
+
+        legacy_unified = Pointer(rna_identifier="UnifiedPaintSettings")
+        legacy_tool_settings = Pointer(
+            sculpt=Pointer(rna_identifier="Sculpt", brush=brush),
+            unified_paint_settings=legacy_unified,
+        )
+        legacy_scene = Pointer(tool_settings=legacy_tool_settings)
+        legacy_context = Context(
+            scene=legacy_scene,
+            tool_settings=legacy_tool_settings,
+        )
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(
+                legacy_context,
+                legacy_unified,
+            ),
+            "context.scene.tool_settings.unified_paint_settings",
+        )
+
+    def test_accepts_active_mesh_and_sculpt_symmetrize_settings(self):
+        mesh = Pointer(rna_identifier="Mesh")
+        active_object = Pointer(rna_identifier="Object", data=mesh)
+        symmetrize = Pointer(rna_identifier="SCULPT_OT_symmetrize")
+
+        window_manager = Pointer(rna_identifier="WindowManager")
+        context = Context(object=active_object, window_manager=window_manager)
+
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(context, active_object),
+            "context.object",
+        )
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(context, mesh),
+            "context.object.data",
+        )
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(context, symmetrize),
+            "context.window_manager.pie_customizer_sculpt_symmetrize",
+        )
+
+        header_context = Context(active_object=active_object)
+        self.assertEqual(
+            quick_add_data.supported_property_owner_path(
+                header_context,
+                active_object,
+            ),
+            "context.active_object",
+        )
+
     def test_accepts_direct_and_nested_editor_property_owners(self):
         node_overlay = Pointer(rna_identifier="SpaceNodeOverlay")
         node_space = Pointer(rna_identifier="SpaceNodeEditor", overlay=node_overlay)

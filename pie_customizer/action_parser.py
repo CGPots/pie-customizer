@@ -9,7 +9,23 @@ from typing import Any
 
 
 _OPERATOR_RE = re.compile(r"^[A-Za-z_]\w*\.[A-Za-z_]\w*$")
-_PROPERTY_RE = re.compile(r"^(?:bpy\.)?context(?:\.[A-Za-z_]\w*)+$")
+_PROPERTY_RE = re.compile(
+    r"^(?:bpy\.)?context(?:\.[A-Za-z_]\w*(?:\[0\])?)+$"
+)
+
+_ALLOWED_PROPERTY_PREFIXES = (
+    "context.scene.",
+    "context.space_data.",
+    "context.object.",
+    "context.active_object.",
+    "context.tool_settings.",
+)
+_SCULPT_SYMMETRIZE_PROPERTY_PREFIX = (
+    "context.window_manager.pie_customizer_sculpt_symmetrize."
+)
+_TRANSFORM_ORIENTATION_PROPERTY_PREFIX = (
+    "context.scene.transform_orientation_slots[0]."
+)
 
 
 @dataclass(frozen=True)
@@ -78,12 +94,40 @@ def parse_property_command(command: str) -> PropertyCommand:
 
     if "=" in text:
         path, raw_value = text.split("=", 1)
-        path = _normalize_property_path(path.strip())
+        path = validate_property_path(path.strip())
         value = _parse_literal(raw_value.strip())
         return PropertyCommand(path=path, value=value, has_value=True)
 
-    path = _normalize_property_path(text)
+    path = validate_property_path(text)
     return PropertyCommand(path=path, value=None, has_value=False)
+
+
+def validate_property_path(path: str) -> str:
+    """Return a normalized property path limited to supported Blender data.
+
+    Imported presets are data, not trusted Python.  Property actions may edit
+    the current file and editor state, but they must never walk into Blender
+    preferences or arbitrary Python attributes.
+    """
+
+    normalized = _normalize_property_path(path)
+    components = normalized.replace("[0]", "").split(".")[1:]
+    if any(component.startswith("_") for component in components):
+        raise ValueError("Private property path components are not supported")
+
+    if "[0]" in normalized and not normalized.startswith(
+        _TRANSFORM_ORIENTATION_PROPERTY_PREFIX
+    ):
+        raise ValueError("Collection indexes are not supported in property paths")
+
+    if normalized.startswith(_SCULPT_SYMMETRIZE_PROPERTY_PREFIX):
+        return normalized
+    if any(normalized.startswith(prefix) for prefix in _ALLOWED_PROPERTY_PREFIXES):
+        return normalized
+    raise ValueError(
+        "Property actions are limited to Scene, Space Data, Object, "
+        "Active Object, and Tool Settings"
+    )
 
 
 def _normalize_operator_id(path: str) -> str:

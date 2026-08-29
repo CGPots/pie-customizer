@@ -63,6 +63,29 @@ class ActionParserTest(unittest.TestCase):
         self.assertTrue(parsed.has_value)
         self.assertTrue(parsed.value)
 
+    def test_property_allows_supported_orientation_collection(self):
+        parsed = parse_property_command(
+            "context.scene.transform_orientation_slots[0].type = 'LOCAL'"
+        )
+        self.assertEqual(
+            parsed.path,
+            "context.scene.transform_orientation_slots[0].type",
+        )
+
+    def test_property_rejects_preferences(self):
+        with self.assertRaisesRegex(ValueError, "limited to"):
+            parse_property_command(
+                "context.preferences.filepaths.use_scripts_auto_execute = True"
+            )
+
+    def test_property_rejects_private_python_attributes(self):
+        with self.assertRaisesRegex(ValueError, "Private"):
+            parse_property_command("context.scene.__class__.__name__ = 'unsafe'")
+
+    def test_property_rejects_arbitrary_collection_indexes(self):
+        with self.assertRaisesRegex(ValueError, "Collection indexes"):
+            parse_property_command("context.scene.objects[0].hide_viewport = True")
+
 
 if __name__ == "__main__":
     unittest.main()

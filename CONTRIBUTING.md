@@ -29,11 +29,13 @@ python3 -m unittest discover -s tests -p "test_*.py"
 Validate and build with Blender's official extension commands:
 
 ```bash
-blender --command extension validate pie_customizer
-blender --command extension build \
-  --source-dir pie_customizer \
-  --output-filepath dist/pie_customizer-<version>.zip
+python3 tools/build_release.py --blender /path/to/blender
 ```
+
+The script runs the unit and Blender release smoke tests, validates the
+manifest, builds directly from the canonical `pie_customizer/` source tree,
+copies the release notes, and writes a SHA-256 checksum. Set
+`PIE_CUSTOMIZER_BLENDER` instead of passing `--blender` when preferred.
 
 See Blender's
 [Extension command-line documentation](https://docs.blender.org/manual/en/latest/advanced/command_line/extension_arguments.html#subcommand-build)

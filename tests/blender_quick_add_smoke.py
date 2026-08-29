@@ -61,9 +61,9 @@ def main():
 
     module = addon_utils.enable("pie_customizer", default_set=True, persistent=False)
     assert module is not None
-    assert tuple(module.ADDON_VERSION) == (1, 1, 3)
+    assert tuple(module.ADDON_VERSION) == (1, 1, 4)
 
-    from pie_customizer import availability, command_catalog, quick_add, runtime
+    from pie_customizer import availability, command_catalog, operators, quick_add, runtime
 
     native_operator_layout = RecordingLayout()
     runtime._draw_slot(
@@ -108,7 +108,9 @@ def main():
 
     assert quick_add._context_menu_registered
     assert quick_add._view3d_context_menu_types
+    assert quick_add._node_context_menu_types
     assert bpy.types.VIEW3D_MT_object_context_menu in quick_add._view3d_context_menu_types
+    assert bpy.types.NODE_MT_context_menu in quick_add._node_context_menu_types
     assert hasattr(bpy.ops.pie_customizer, "open_preferences")
 
     view3d_context_layout = RecordingLayout()
@@ -118,6 +120,14 @@ def main():
     )
     assert view3d_context_layout.entries[0][0] == "SEPARATOR"
     assert view3d_context_layout.entries[1][0] == "pie_customizer.open_preferences"
+
+    node_context_layout = RecordingLayout()
+    quick_add.draw_node_context_menu(
+        SimpleNamespace(layout=node_context_layout),
+        bpy.context,
+    )
+    assert node_context_layout.entries[0][0] == "SEPARATOR"
+    assert node_context_layout.entries[1][0] == "pie_customizer.open_preferences"
 
     captured = quick_add.capture_button_operator(
         SimpleNamespace(
@@ -140,6 +150,153 @@ def main():
         "command": "mesh.primitive_cube_add(size=2.5, align='WORLD')",
         "space_type": "",
     }
+
+    expected_node_label = runtime.node_type_label(
+        "node.add_node",
+        {"type": "GeometryNodeMeshCircle"},
+    )
+    assert expected_node_label
+    captured_node = quick_add.capture_button_operator(
+        SimpleNamespace(
+            button_operator=FakeProperties(
+                "NODE_OT_add_node",
+                "Add Node",
+                (
+                    descriptor("rna_type", "POINTER"),
+                    descriptor("type", "STRING"),
+                    descriptor("use_transform", "BOOLEAN"),
+                ),
+                {"type": "GeometryNodeMeshCircle", "use_transform": True},
+                {"type", "use_transform"},
+            )
+        )
+    )
+    assert captured_node == {
+        "operator_id": "node.add_node",
+        "label": expected_node_label,
+        "command": "node.add_node(type='GeometryNodeMeshCircle', use_transform=True)",
+        "space_type": "",
+    }
+
+    brush_command = (
+        "brush.asset_activate(asset_library_type='ESSENTIALS', "
+        "relative_asset_identifier='brushes/essentials_brushes-mesh_sculpt.blend/"
+        "Brush/Bend/Twist Cloth', use_toggle=False)"
+    )
+    captured_brush = quick_add.capture_button_operator(
+        SimpleNamespace(
+            button_operator=FakeProperties(
+                "BRUSH_OT_asset_activate",
+                "Activate Brush Asset",
+                (
+                    descriptor("rna_type", "POINTER"),
+                    descriptor("asset_library_type", "ENUM"),
+                    descriptor("relative_asset_identifier", "STRING"),
+                    descriptor("use_toggle", "BOOLEAN"),
+                ),
+                {
+                    "asset_library_type": "ESSENTIALS",
+                    "relative_asset_identifier": (
+                        "brushes/essentials_brushes-mesh_sculpt.blend/"
+                        "Brush/Bend/Twist Cloth"
+                    ),
+                    "use_toggle": False,
+                },
+                {
+                    "asset_library_type",
+                    "relative_asset_identifier",
+                    "use_toggle",
+                },
+            )
+        )
+    )
+    assert captured_brush == {
+        "operator_id": "brush.asset_activate",
+        "label": "Bend/Twist Cloth",
+        "command": brush_command,
+        "space_type": "",
+    }
+    assert runtime.brush_action_label_from_command(brush_command) == "Bend/Twist Cloth"
+    assert (
+        quick_add._operator_suggested_icon(brush_command, "VIEW_3D")
+        == "SCULPTMODE_HLT"
+    )
+    assert quick_add._operator_suggested_icon(
+        "wm.tool_set_by_id(name='builtin_brush.Clay Strips')",
+        "VIEW_3D",
+        "SCULPT",
+    ) == "SCULPTMODE_HLT"
+    assert quick_add._operator_suggested_icon(
+        "brush.asset_activate(relative_asset_identifier="
+        "'brushes/essentials_brushes-mesh_texture.blend/Brush/Draw')",
+        "VIEW_3D",
+    ) == "BRUSH_DATA"
+
+    legacy_node_slot = SimpleNamespace(
+        enabled=True,
+        slot_type="OPERATOR",
+        label="Add Node",
+        command="node.add_node(type='GeometryNodeMeshCircle', use_transform=True)",
+    )
+    custom_node_slot = SimpleNamespace(
+        enabled=True,
+        slot_type="OPERATOR",
+        label="My Circle",
+        command="node.add_node(type='GeometryNodeMeshCircle', use_transform=True)",
+    )
+    legacy_menu = SimpleNamespace(slots=(legacy_node_slot, custom_node_slot))
+    assert runtime.migrate_generic_node_labels(legacy_menu) == 1
+    assert legacy_node_slot.label == expected_node_label
+    assert custom_node_slot.label == "My Circle"
+
+    legacy_brush_slot = SimpleNamespace(
+        enabled=True,
+        slot_type="OPERATOR",
+        label="Activate Brush Asset",
+        icon="BRUSH_DATA",
+        command=brush_command,
+    )
+    custom_brush_slot = SimpleNamespace(
+        enabled=True,
+        slot_type="OPERATOR",
+        label="My Cloth Brush",
+        icon="COLOR",
+        command=brush_command,
+    )
+    brush_menu = SimpleNamespace(slots=(legacy_brush_slot, custom_brush_slot))
+    assert runtime.migrate_generic_brush_actions(brush_menu) == 1
+    assert legacy_brush_slot.label == "Bend/Twist Cloth"
+    assert legacy_brush_slot.icon == "SCULPTMODE_HLT"
+    assert custom_brush_slot.label == "My Cloth Brush"
+    assert custom_brush_slot.icon == "COLOR"
+
+    if bpy.app.version >= (4, 3, 0):
+        drawable_brush_command = brush_command
+        drawable_brush_label = "Bend/Twist Cloth"
+    else:
+        drawable_brush_command = "wm.tool_set_by_id(name='builtin_brush.Clay Strips')"
+        drawable_brush_label = "Clay Strips"
+    brush_layout = RecordingLayout()
+    runtime._draw_slot(
+        brush_layout,
+        SimpleNamespace(
+            enabled=True,
+            slot_type="OPERATOR",
+            icon="SCULPTMODE_HLT",
+            label=drawable_brush_label,
+            command=drawable_brush_command,
+            operator_context="EXEC_DEFAULT",
+        ),
+        bpy.context,
+    )
+    brush_entry = brush_layout.entries[-1]
+    assert brush_entry[0] == "pie_customizer.run_action", brush_entry
+    assert brush_entry[1].command == drawable_brush_command
+    assert drawable_brush_label in brush_entry[1].tooltip
+    assert (
+        operators.PC_OT_RunAction.description(None, brush_entry[1])
+        == brush_entry[1].tooltip
+    )
 
     class BMAX_OT_import(bpy.types.Operator):
         bl_idname = "bmax.import"
@@ -252,6 +409,9 @@ def main():
     assert quick_add._CATALOG_ICON_BY_COMMAND[
         "transform.select_orientation(orientation='LOCAL')"
     ] == "ORIENTATION_LOCAL"
+    assert quick_add._default_suggested_icon("OPERATOR", "NODE_EDITOR") == "NODETREE"
+    assert quick_add._default_suggested_icon("OPERATOR", "VIEW_3D") == "PLAY"
+    assert quick_add._default_suggested_icon("PROPERTY", "NODE_EDITOR") == "RNA"
     icon_probe = SimpleNamespace(
         suggested_icon="ORIENTATION_GLOBAL",
         slot_icon="ORIENTATION_GLOBAL",
@@ -664,12 +824,15 @@ def main():
 
     addon_utils.disable("pie_customizer", default_set=True)
     assert not quick_add._context_menu_registered
+    assert not quick_add._view3d_context_menu_types
+    assert not quick_add._node_context_menu_types
     assert shortcut_snapshot(foreign_keymap, foreign_item) == foreign_before
 
     module = addon_utils.enable("pie_customizer", default_set=True, persistent=False)
     assert module is not None
     from pie_customizer import quick_add as reloaded_quick_add
     assert reloaded_quick_add._context_menu_registered
+    assert reloaded_quick_add._node_context_menu_types
     addon_utils.disable("pie_customizer", default_set=True)
 
     foreign_keymap.keymap_items.remove(foreign_item)

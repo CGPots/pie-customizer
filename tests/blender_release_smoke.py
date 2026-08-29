@@ -109,6 +109,12 @@ def main() -> None:
     assert "snap_option_enabled" in searchable_ids
     assert "mode_texture_paint" in searchable_ids
     assert "paint_flip_colors" in searchable_ids
+    assert "sculpt_voxel_remesh" in searchable_ids
+    assert "sculpt_dyntopo_toggle" in searchable_ids
+    assert "sculpt_symmetrize" in searchable_ids
+    assert "object.voxel_remesh" not in searchable_ids
+    assert "sculpt.dynamic_topology_toggle" not in searchable_ids
+    assert "sculpt.symmetrize" not in searchable_ids
     assert "PAINT" in preferences.BROAD_CATEGORY_MAP
     assert "NODES" in preferences.BROAD_CATEGORY_MAP
 
@@ -152,6 +158,7 @@ def main() -> None:
     view.language = "ru_RU"
     assert localization.effective_language(bpy.context) == "RU"
     assert bpy.app.translations.pgettext_iface("Catalog") == "Каталог"
+    assert bpy.app.translations.pgettext_iface("Voxel Size") == "Размер вокселя"
     assert (
         bpy.app.translations.pgettext_tip("Position of the slot inside the pie menu")
         == "Позиция слота внутри pie menu"
@@ -233,6 +240,22 @@ def main() -> None:
     configurable_action_preferences = PreferencesProxy(prefs)
     preferences.PC_AddonPreferences.draw(configurable_action_preferences, bpy.context)
     assert "pie_customizer.configure_operator" in configurable_action_preferences.layout.operator_ids
+
+    for command in (
+        "pie_customizer.voxel_remesh()",
+        "pie_customizer.dynamic_topology_toggle()",
+        "pie_customizer.symmetrize()",
+    ):
+        first.slots[0].command = command
+        sculpt_action_preferences = PreferencesProxy(prefs)
+        preferences.PC_AddonPreferences.draw(
+            sculpt_action_preferences,
+            bpy.context,
+        )
+        assert (
+            "pie_customizer.configure_operator"
+            in sculpt_action_preferences.layout.operator_ids
+        ), command
 
     first.slots[0].slot_type = "PROPERTY"
     first.slots[0].command = "context.space_data.overlay.show_relationship_lines"
@@ -378,6 +401,42 @@ def main() -> None:
     ) == {"FINISHED"}
     assert bpy.context.scene.tool_settings.use_snap is not original_snap
     bpy.context.scene.tool_settings.use_snap = original_snap
+
+    before_unsafe_import = runtime.serialize_menus(prefs)
+    try:
+        runtime.load_menus(
+            prefs,
+            [
+                {
+                    "name": "Unsafe Property",
+                    "slots": [
+                        {
+                            "slot_type": "PROPERTY",
+                            "command": (
+                                "context.preferences.filepaths."
+                                "use_scripts_auto_execute = True"
+                            ),
+                        }
+                    ],
+                }
+            ],
+            replace=False,
+        )
+    except ValueError as exc:
+        assert "limited to" in str(exc)
+    else:
+        raise AssertionError("Unsafe Preferences property was imported")
+    assert runtime.serialize_menus(prefs) == before_unsafe_import
+
+    try:
+        runtime.run_property_command(
+            "context.scene.bl_rna.description = 'unsafe'",
+            bpy.context,
+        )
+    except ValueError as exc:
+        assert "not an RNA pointer" in str(exc)
+    else:
+        raise AssertionError("A Python-only attribute path was executed")
 
     preferences.PC_AddonPreferences.draw(PreferencesProxy(prefs), bpy.context)
 
