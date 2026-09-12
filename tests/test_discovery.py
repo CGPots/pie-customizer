@@ -6,6 +6,8 @@ from pie_customizer.action_parser import parse_operator_command
 from pie_customizer.command_catalog import SEARCH_ACTIONS, catalog_action_group
 from pie_customizer.discovery import (
     BrowserAction,
+    GROUP_ICONS,
+    GROUP_LABELS,
     _modifier_actions_from_enum_items,
     _node_group_for_sources,
     _node_signature_language,
@@ -33,6 +35,17 @@ from pie_customizer import discovery
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_group_labels_cover_every_known_icon_group(self):
+        known_groups = set(GROUP_ICONS)
+        self.assertTrue(known_groups.issubset(GROUP_LABELS["RU"]))
+        self.assertTrue(known_groups.issubset(GROUP_LABELS["EN"]))
+
+    def test_curated_groups_have_icons_and_bilingual_labels(self):
+        curated_groups = {catalog_action_group(action) for action in SEARCH_ACTIONS}
+        self.assertTrue(curated_groups.issubset(GROUP_ICONS))
+        self.assertTrue(curated_groups.issubset(GROUP_LABELS["RU"]))
+        self.assertTrue(curated_groups.issubset(GROUP_LABELS["EN"]))
+
     def test_node_discovery_helpers_keep_sources_and_language_stable(self):
         self.assertEqual(_node_group_for_sources({"node_geometry"}), "node_geometry")
         self.assertEqual(

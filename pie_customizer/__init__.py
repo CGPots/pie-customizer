@@ -1,6 +1,6 @@
 """Pie Customizer - custom pie menu builder for Blender."""
 
-ADDON_VERSION = (1, 1, 4)
+ADDON_VERSION = (1, 1, 5)
 
 bl_info = {
     "name": "Pie Customizer",

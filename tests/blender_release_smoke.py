@@ -211,6 +211,31 @@ def main() -> None:
     assert bpy.ops.pie_customizer.select_operator_group(group="ALL") == {"FINISHED"}
     assert prefs.operator_group == "ALL"
 
+    prefs.catalog_mode = "ALL"
+    prefs.catalog_browse_mode = "SECTIONS"
+    prefs.catalog_section = "NODES"
+    prefs.command_search = "mix"
+    assert bpy.ops.pie_customizer.select_catalog_group(group="node_shader") == {"FINISHED"}
+    assert prefs.catalog_group == "node_shader"
+    assert prefs.command_search == "mix"
+    section_search_preferences = PreferencesProxy(prefs)
+    preferences.PC_AddonPreferences.draw(section_search_preferences, bpy.context)
+    assert "pie_customizer.clear_catalog_search" not in section_search_preferences.layout.operator_ids
+
+    prefs.command_search = ""
+    assert prefs.command_search == ""
+    prefs.catalog_group = ""
+    prefs.command_search = "voxel remesh"
+    empty_section_preferences = PreferencesProxy(prefs)
+    preferences.PC_AddonPreferences.draw(empty_section_preferences, bpy.context)
+    assert "pie_customizer.search_entire_catalog" in empty_section_preferences.layout.operator_ids
+    assert bpy.ops.pie_customizer.search_entire_catalog() == {"FINISHED"}
+    assert prefs.catalog_browse_mode == "SEARCH"
+    assert prefs.catalog_section == ""
+    assert prefs.catalog_group == ""
+    assert prefs.command_search == "voxel remesh"
+    prefs.command_search = ""
+
     class SearchPopupWindowManager:
         def __init__(self):
             self.operator = None

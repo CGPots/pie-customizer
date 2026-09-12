@@ -1,4 +1,4 @@
-# Pie Customizer 1.1.4
+# Pie Customizer 1.1.5
 
 ## Tagline
 
@@ -69,10 +69,24 @@ platform-specific issues are very welcome.
 
 ## Compatibility
 
-Blender 4.2 LTS and newer. Version 1.1.4 was tested with Blender 4.2.21 LTS,
+Blender 4.2 LTS and newer. Version 1.1.5 was tested with Blender 4.2.21 LTS,
 4.5.11 LTS, and 5.2.0 LTS on macOS.
 
 ## Release Notes
+
+### 1.1.5
+
+- Added live action search without requiring Enter.
+- Changed the section and subgroup browsers to a compact two-column layout
+  with icons and result counts.
+- Kept search text when narrowing results to a subgroup.
+- Added fallbacks for matches in other subgroups or outside the current
+  section.
+- Completed the English labels for every catalog subgroup.
+- Polished Popular action groups with localized title-case headings,
+  consistent button height, and clearer spacing.
+- Reduced the icon browser page height, added live icon filtering, and reused
+  it in Quick Add so both icon-selection paths now have the same controls.
 
 ### 1.1.4
 

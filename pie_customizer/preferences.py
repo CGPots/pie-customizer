@@ -39,7 +39,9 @@ from .model import PC_FavoriteAction, PC_MenuHierarchyEntry, PC_PieMenu
 from .operator_parameters import operator_has_editable_parameters
 from .shortcuts import shortcut_display
 from .ui_style import (
+    CATALOG_ACTION_HEIGHT,
     CATALOG_GRID_COLUMNS,
+    CATALOG_GROUP_HEADER_HEIGHT,
     CATALOG_MODE_HEIGHT,
     CATALOG_PAGE_SIZE,
     CATALOG_TOP_SPACING,
@@ -328,6 +330,7 @@ def _draw_action_grid(
         if match_note:
             display_label = f"{display_label} | {match_note}"
         cell = grid.row(align=True)
+        cell.scale_y = CATALOG_ACTION_HEIGHT
         assign = cell.operator(
             "pie_customizer.assign_browser_action",
             text=display_label,
@@ -407,18 +410,45 @@ def _draw_section_root(layout, prefs, actions: tuple[BrowserAction, ...] | None 
         return
 
     language = effective_language()
-    for index, (category, label_ru, label_en, icon) in enumerate(categories):
+    category_counts = (
+        Counter(broad_category_for_action(action) for action in actions)
+        if actions is not None
+        else {}
+    )
+    regular_categories = tuple(item for item in categories if item[0] != "OTHER")
+    other_categories = tuple(item for item in categories if item[0] == "OTHER")
+    grid = layout.grid_flow(
+        row_major=True,
+        columns=2,
+        even_columns=True,
+        even_rows=True,
+        align=False,
+    )
+    for category, label_ru, label_en, icon in regular_categories:
         label = label_en if language == "EN" else label_ru
+        count = category_counts.get(category, 0)
+        row = grid.row(align=True)
+        row.scale_y = SECTION_BUTTON_HEIGHT
+        operator = row.operator(
+            "pie_customizer.select_catalog_section",
+            text=f"{label} · {count}" if actions is not None else label,
+            icon=icon,
+        )
+        operator.section = category
+
+    if regular_categories and other_categories:
+        draw_space(layout, SPACING_TIGHT)
+    for category, label_ru, label_en, icon in other_categories:
+        label = label_en if language == "EN" else label_ru
+        count = category_counts.get(category, 0)
         row = layout.row(align=True)
         row.scale_y = SECTION_BUTTON_HEIGHT
         operator = row.operator(
             "pie_customizer.select_catalog_section",
-            text=label,
+            text=f"{label} · {count}" if actions is not None else label,
             icon=icon,
         )
         operator.section = category
-        if index + 1 < len(categories):
-            draw_space(layout, SPACING_TIGHT)
 
 
 def _draw_section_header(layout, prefs, category: str) -> None:
@@ -449,14 +479,15 @@ def _draw_grouped_actions(layout, prefs, actions: tuple[BrowserAction, ...]) -> 
 
     for index, (group, group_actions) in enumerate(groups):
         heading = layout.row(align=True)
+        heading.scale_y = CATALOG_GROUP_HEADER_HEIGHT
         heading.label(
-            text=group_label(group, language).upper(),
+            text=group_label(group, language),
             icon=runtime.safe_icon(group_icon(group)),
         )
         draw_space(layout, SPACING_TIGHT)
         _draw_action_grid(layout, prefs, group_actions, columns=CATALOG_GRID_COLUMNS)
         if index + 1 < len(groups):
-            draw_space(layout, SPACING_MEDIUM)
+            draw_space(layout, SPACING_SECTION)
 
 
 def _draw_group_root(layout, prefs, actions: tuple[BrowserAction, ...]) -> None:
@@ -466,17 +497,22 @@ def _draw_group_root(layout, prefs, actions: tuple[BrowserAction, ...]) -> None:
         layout.label(text=t(prefs, "catalog_empty"), icon="INFO")
         return
 
-    for index, (group, _group_actions) in enumerate(groups):
-        row = layout.row(align=True)
+    grid = layout.grid_flow(
+        row_major=True,
+        columns=2,
+        even_columns=True,
+        even_rows=True,
+        align=False,
+    )
+    for group, group_actions in groups:
+        row = grid.row(align=True)
         row.scale_y = SECTION_BUTTON_HEIGHT
         operator = row.operator(
             "pie_customizer.select_catalog_group",
-            text=group_label(group, language),
+            text=f"{group_label(group, language)} · {len(group_actions)}",
             icon=runtime.safe_icon(group_icon(group)),
         )
         operator.group = group
-        if index + 1 < len(groups):
-            draw_space(layout, SPACING_TIGHT)
 
 
 def _draw_group_header(layout, prefs, group: str) -> None:
@@ -486,6 +522,32 @@ def _draw_group_header(layout, prefs, group: str) -> None:
     row.label(
         text=group_label(group, effective_language()),
         icon=runtime.safe_icon(group_icon(group)),
+    )
+
+
+def _draw_catalog_search_row(layout, prefs) -> None:
+    row = layout.row(align=True)
+    row.prop(prefs, "command_search", text="", icon="VIEWZOOM")
+
+
+def _ranked_catalog_matches(
+    prefs,
+    context,
+    actions: tuple[BrowserAction, ...],
+    query: str,
+    group: str = "ALL",
+) -> tuple[BrowserAction, ...]:
+    return filter_actions(
+        actions,
+        query,
+        group,
+        rank_matches=bool(query.strip()),
+        context_mode=getattr(context, "mode", ""),
+        favorite_tokens={favorite.token for favorite in prefs.favorite_actions},
+        recent_item_ids={action.item_id for action in recent_operator_actions(context)},
+        fuzzy_fallback=bool(query.strip()),
+        diversify_labels=bool(query.strip()),
+        short_query_limit=CATALOG_PAGE_SIZE * 3,
     )
 
 
@@ -747,6 +809,7 @@ def _draw_slot_workspace(layout, prefs, menu):
         )
         choose_icon.menu_uid = menu.uid
         choose_icon.slot_position = menu.active_slot_position
+        choose_icon.quick_add_session = ""
         controls.operator("pie_customizer.clear_slot", text="", icon="TRASH")
 
     if (
@@ -778,6 +841,8 @@ def _draw_catalog_content(workspace_shell, prefs, context, menu, slot) -> None:
 
     browser_actions = None
     browser_columns = 2
+    subgroup_fallback_count = 0
+    global_fallback_count = 0
     if prefs.catalog_mode == "POPULAR":
         popular_actions = tuple(
             _catalog_browser_action(action, effective_language())
@@ -856,21 +921,63 @@ def _draw_catalog_content(workspace_shell, prefs, context, menu, slot) -> None:
                 _draw_section_root(catalog_box, prefs, searchable_actions)
             else:
                 section_actions = filter_broad_category(searchable_actions, prefs.catalog_section)
-                if not prefs.catalog_group:
-                    _draw_section_header(catalog_box, prefs, prefs.catalog_section)
-                    draw_space(catalog_box, SPACING_SMALL)
-                    _draw_group_root(catalog_box, prefs, section_actions)
-                else:
+                _draw_section_header(catalog_box, prefs, prefs.catalog_section)
+                draw_space(catalog_box, SPACING_SMALL)
+                if prefs.catalog_group:
                     _draw_group_header(catalog_box, prefs, prefs.catalog_group)
                     draw_space(catalog_box, SPACING_SMALL)
-                    catalog_box.prop(prefs, "command_search", text="", icon="VIEWZOOM")
-                    browser_actions = filter_actions(
+                _draw_catalog_search_row(catalog_box, prefs)
+                query = prefs.command_search.strip()
+                if prefs.catalog_group:
+                    browser_actions = _ranked_catalog_matches(
+                        prefs,
+                        context,
                         section_actions,
-                        prefs.command_search,
+                        query,
                         prefs.catalog_group,
-                        rank_matches=bool(prefs.command_search.strip()),
                     )
                     browser_columns = CATALOG_GRID_COLUMNS
+                elif query:
+                    browser_actions = _ranked_catalog_matches(
+                        prefs,
+                        context,
+                        section_actions,
+                        query,
+                    )
+                    if browser_actions:
+                        draw_space(catalog_box, SPACING_SMALL)
+                        catalog_box.label(
+                            text=(
+                                f"{t(prefs, 'catalog_all_subgroups')} · "
+                                f"{len(browser_actions)}"
+                            ),
+                            icon="FILTER",
+                        )
+                        draw_space(catalog_box, SPACING_TIGHT)
+                        _draw_group_root(catalog_box, prefs, browser_actions)
+                else:
+                    draw_space(catalog_box, SPACING_SMALL)
+                    _draw_group_root(catalog_box, prefs, section_actions)
+
+                if query and not browser_actions:
+                    if prefs.catalog_group:
+                        subgroup_fallback_count = len(
+                            _ranked_catalog_matches(
+                                prefs,
+                                context,
+                                section_actions,
+                                query,
+                            )
+                        )
+                    if not subgroup_fallback_count:
+                        global_fallback_count = len(
+                            _ranked_catalog_matches(
+                                prefs,
+                                context,
+                                searchable_actions,
+                                query,
+                            )
+                        )
     elif prefs.catalog_mode == "RECENT":
         catalog_box.prop(prefs, "command_search", text="", icon="VIEWZOOM")
         recent_actions = filter_actions(
@@ -925,6 +1032,33 @@ def _draw_catalog_content(workspace_shell, prefs, context, menu, slot) -> None:
             )
         else:
             catalog_box.label(text=t(prefs, "catalog_empty"), icon="INFO")
+            if subgroup_fallback_count:
+                catalog_box.label(
+                    text=t(prefs, "catalog_matches_other_subgroups").format(
+                        count=subgroup_fallback_count,
+                    ),
+                )
+                show_all = catalog_box.operator(
+                    "pie_customizer.select_catalog_group",
+                    text=t(prefs, "catalog_search_all_subgroups").format(
+                        count=subgroup_fallback_count,
+                    ),
+                    icon="FILTER",
+                )
+                show_all.group = ""
+            elif global_fallback_count:
+                catalog_box.label(
+                    text=t(prefs, "catalog_matches_outside").format(
+                        count=global_fallback_count,
+                    ),
+                )
+                catalog_box.operator(
+                    "pie_customizer.search_entire_catalog",
+                    text=t(prefs, "catalog_search_entire").format(
+                        count=global_fallback_count,
+                    ),
+                    icon="VIEWZOOM",
+                )
 
 
 def _draw_advanced_content(layout, prefs) -> None:
@@ -1031,6 +1165,7 @@ class PC_AddonPreferences(bpy.types.AddonPreferences):
         name="Search",
         description="Search by name, description, or operator id",
         default="",
+        options={"TEXTEDIT_UPDATE"},
         update=_reset_catalog_page,
     )
     catalog_page: IntProperty(default=0, min=0)  # type: ignore

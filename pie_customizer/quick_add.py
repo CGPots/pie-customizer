@@ -34,6 +34,7 @@ NEW_MENU_ID = "__NEW__"
 _MENU_ITEMS_CACHE: list[tuple[str, str, str]] = []
 _PROPERTY_ENUM_ITEMS_CACHE: dict[str, list[tuple[str, str, str]]] = {}
 _QUICK_ADD_ICON_ITEMS = None
+_QUICK_ADD_ICON_TARGETS: dict[str, object] = {}
 _CATALOG_ICON_BY_COMMAND = {
     action.command: action.icon for action in command_catalog.SEARCH_ACTIONS
 }
@@ -113,6 +114,21 @@ def _quick_add_icon_items(_self, _context):
             for index, icon_name in enumerate(runtime.builtin_icon_names())
         )
     return _QUICK_ADD_ICON_ITEMS
+
+
+def _register_quick_add_icon_target(operator) -> str:
+    session = uuid.uuid4().hex
+    _QUICK_ADD_ICON_TARGETS[session] = operator
+    return session
+
+
+def quick_add_icon_target(session: str):
+    return _QUICK_ADD_ICON_TARGETS.get(session)
+
+
+def _release_quick_add_icon_target(session: str) -> None:
+    if session:
+        _QUICK_ADD_ICON_TARGETS.pop(session, None)
 
 
 def _enum_value_icon(serialized_items: str, identifier: str) -> str:
@@ -683,6 +699,10 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
         items=_quick_add_icon_items,
     )  # type: ignore
     suggested_icon: StringProperty(default="NONE", options={"HIDDEN"})  # type: ignore
+    icon_browser_session: StringProperty(  # type: ignore
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
     shortcut_key: StringProperty(default="", options={"HIDDEN"})  # type: ignore
     shortcut_event_value: StringProperty(default="PRESS", options={"HIDDEN"})  # type: ignore
     shortcut_ctrl: BoolProperty(default=False, options={"HIDDEN"})  # type: ignore
@@ -704,6 +724,8 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
         self.shortcut_edit_enabled = False
         self._initialize_property_options()
         self._refresh_suggested_icon(force=True)
+        _release_quick_add_icon_target(self.icon_browser_session)
+        self.icon_browser_session = _register_quick_add_icon_target(self)
         return context.window_manager.invoke_props_dialog(self, width=520)
 
     def draw(self, context):
@@ -772,13 +794,13 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             value_control.label(text="")
 
         icon_picker = value_and_icon.row(align=True)
-        icon_picker.template_icon_view(
-            self,
-            "slot_icon",
-            show_labels=False,
-            scale=1.0,
-            scale_popup=5.0,
+        selected_icon = runtime.safe_icon(self.slot_icon)
+        choose_icon = icon_picker.operator(
+            "pie_customizer.choose_slot_icon",
+            text="",
+            icon=selected_icon if selected_icon != "NONE" else "IMAGE_DATA",
         )
+        choose_icon.quick_add_session = self.icon_browser_session
 
         target = _menu_by_uid(prefs, self.menu_uid)
         current_shortcut = (
@@ -842,11 +864,13 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
     def execute(self, context):
         prefs = runtime.get_preferences(context)
         if prefs is None:
+            self._release_icon_browser_session()
             return {"CANCELLED"}
         try:
             normalized_command, action_label = self._normalized_action()
         except ValueError as exc:
             self.report({"ERROR"}, str(exc))
+            self._release_icon_browser_session()
             return {"CANCELLED"}
 
         slot_type = self._normalized_slot_type()
@@ -869,6 +893,7 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             prefs.active_menu_index = created_index
         elif menu is None:
             self.report({"ERROR"}, t(prefs, "pie_not_found"))
+            self._release_icon_browser_session()
             return {"CANCELLED"}
         else:
             prefs.active_menu_index = _menu_index(prefs, menu.uid)
@@ -881,6 +906,7 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
                 prefs.pie_menus.remove(created_index)
             prefs.active_menu_index = previous_active_index
             self.report({"WARNING"}, t(prefs, "quick_add_replace_required"))
+            self._release_icon_browser_session()
             return {"CANCELLED"}
 
         previous_slot = _snapshot_slot(slot)
@@ -918,6 +944,7 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             prefs.active_menu_index = previous_active_index
             runtime.rebuild_dynamic_menus(context)
             self.report({"ERROR"}, errors[0])
+            self._release_icon_browser_session()
             return {"CANCELLED"}
 
         self.report({"INFO"}, t(prefs, "quick_add_done"))
@@ -928,7 +955,15 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             )
             if not ({"FINISHED", "RUNNING_MODAL"} & set(capture_result)):
                 self.report({"WARNING"}, t(prefs, "capture_shortcut_background"))
+        self._release_icon_browser_session()
         return {"FINISHED"}
+
+    def cancel(self, _context):
+        self._release_icon_browser_session()
+
+    def _release_icon_browser_session(self):
+        _release_quick_add_icon_target(self.icon_browser_session)
+        self.icon_browser_session = ""
 
     def _initialize_property_options(self):
         if self.source_action_type != "PROPERTY" or self.source_property_type != "ENUM":

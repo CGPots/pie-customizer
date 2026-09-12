@@ -52,7 +52,7 @@ from .ui_style import SPACING_MEDIUM, SPACING_SMALL, draw_space
 
 LOGGER = logging.getLogger(__name__)
 ICON_BROWSER_COLUMNS = 10
-ICON_BROWSER_PAGE_SIZE = 100
+ICON_BROWSER_PAGE_SIZE = 40
 _ICON_ENUM_ITEMS = None
 
 
@@ -622,7 +622,24 @@ class PC_OT_SelectCatalogGroup(bpy.types.Operator):
             return {"CANCELLED"}
         prefs.catalog_group = self.group
         prefs.catalog_page = 0
-        prefs.command_search = ""
+        return {"FINISHED"}
+
+
+class PC_OT_SearchEntireCatalog(bpy.types.Operator):
+    bl_idname = "pie_customizer.search_entire_catalog"
+    bl_label = "Search Entire Catalog"
+    bl_description = "Continue the current search across the entire catalog"
+
+    def execute(self, context):
+        prefs = runtime.get_preferences(context)
+        if prefs is None:
+            return {"CANCELLED"}
+        query = prefs.command_search
+        prefs.catalog_browse_mode = "SEARCH"
+        prefs.catalog_section = ""
+        prefs.catalog_group = ""
+        prefs.catalog_page = 0
+        prefs.command_search = query
         return {"FINISHED"}
 
 
@@ -727,10 +744,15 @@ class PC_OT_ChooseSlotIcon(bpy.types.Operator):
 
     menu_uid: StringProperty(default="", options={"HIDDEN"})  # type: ignore
     slot_position: StringProperty(default="0", options={"HIDDEN"})  # type: ignore
+    quick_add_session: StringProperty(  # type: ignore
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
     icon_search: StringProperty(  # type: ignore
         name="Icon Search",
         description="Filter icons by their Blender identifier",
         default="",
+        options={"TEXTEDIT_UPDATE"},
         update=_reset_icon_page,
     )
     icon_page: EnumProperty(  # type: ignore
@@ -756,15 +778,24 @@ class PC_OT_ChooseSlotIcon(bpy.types.Operator):
 
     def invoke(self, context, _event):
         prefs = runtime.get_preferences(context)
-        menu = _menu_by_uid(prefs, self.menu_uid)
-        slot = _slot_by_position(menu, self.slot_position)
-        if slot is None:
-            self.report({"ERROR"}, t(prefs, "no_active_menu"))
-            return {"CANCELLED"}
+        if self.quick_add_session:
+            from . import quick_add
 
-        _select_menu(prefs, menu.uid)
-        menu.active_slot_position = self.slot_position
-        current_icon = runtime.safe_icon(slot.icon)
+            target = quick_add.quick_add_icon_target(self.quick_add_session)
+            if target is None:
+                self.report({"ERROR"}, t(prefs, "no_active_menu"))
+                return {"CANCELLED"}
+            current_icon = runtime.safe_icon(target.slot_icon)
+        else:
+            menu = _menu_by_uid(prefs, self.menu_uid)
+            slot = _slot_by_position(menu, self.slot_position)
+            if slot is None:
+                self.report({"ERROR"}, t(prefs, "no_active_menu"))
+                return {"CANCELLED"}
+
+            _select_menu(prefs, menu.uid)
+            menu.active_slot_position = self.slot_position
+            current_icon = runtime.safe_icon(slot.icon)
         self.icon = (
             current_icon
             if current_icon in runtime.builtin_icon_names()
@@ -839,6 +870,17 @@ class PC_OT_ChooseSlotIcon(bpy.types.Operator):
 
     def execute(self, context):
         prefs = runtime.get_preferences(context)
+        if self.quick_add_session:
+            from . import quick_add
+
+            target = quick_add.quick_add_icon_target(self.quick_add_session)
+            if target is None:
+                self.report({"ERROR"}, t(prefs, "no_active_menu"))
+                return {"CANCELLED"}
+            target.slot_icon = runtime.safe_icon(self.icon)
+            self.report({"INFO"}, t(prefs, "icon_updated"))
+            return {"FINISHED"}
+
         menu = _menu_by_uid(prefs, self.menu_uid)
         slot = _slot_by_position(menu, self.slot_position)
         if slot is None:
@@ -1669,6 +1711,7 @@ CLASSES = (
     PC_OT_CatalogPage,
     PC_OT_SelectCatalogSection,
     PC_OT_SelectCatalogGroup,
+    PC_OT_SearchEntireCatalog,
     PC_OT_SelectOperatorGroup,
     PC_OT_ConfigureOperator,
     PC_OT_ChooseSlotIcon,

@@ -13,6 +13,7 @@ import bpy
 SOURCE_ROOT = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
 SCREENSHOT_PATH = Path(sys.argv[sys.argv.index("--") + 2]).resolve()
 sys.path.insert(0, str(SOURCE_ROOT))
+bpy.context.preferences.view.show_splash = False
 
 
 def open_dialog():

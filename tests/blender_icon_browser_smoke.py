@@ -20,7 +20,10 @@ def main():
     module = addon_utils.enable("pie_customizer", default_set=True, persistent=False)
     assert module is not None
 
-    from pie_customizer import operators, runtime
+    from pie_customizer import operators, quick_add, runtime
+
+    assert operators.ICON_BROWSER_COLUMNS == 10
+    assert operators.ICON_BROWSER_PAGE_SIZE == 40
 
     prefs = bpy.context.preferences.addons["pie_customizer"].preferences
     prefs.pie_menus.clear()
@@ -108,6 +111,27 @@ def main():
     )
     assert no_icon_result == {"FINISHED"}, no_icon_result
     assert prefs.pie_menus[0].slots[0].icon == "NONE"
+
+    quick_add_target = SimpleNamespace(slot_icon="OBJECT_DATA")
+    quick_add_session = quick_add._register_quick_add_icon_target(quick_add_target)
+    quick_add_result = bpy.ops.pie_customizer.choose_slot_icon(
+        "EXEC_DEFAULT",
+        quick_add_session=quick_add_session,
+        icon="MESH_CUBE",
+    )
+    assert quick_add_result == {"FINISHED"}, quick_add_result
+    assert quick_add_target.slot_icon == "MESH_CUBE"
+    quick_add._release_quick_add_icon_target(quick_add_session)
+    assert quick_add.quick_add_icon_target(quick_add_session) is None
+
+    settings_result = bpy.ops.pie_customizer.choose_slot_icon(
+        "EXEC_DEFAULT",
+        menu_uid=prefs.pie_menus[0].uid,
+        slot_position="0",
+        icon="OBJECT_DATA",
+    )
+    assert settings_result == {"FINISHED"}, settings_result
+    assert prefs.pie_menus[0].slots[0].icon == "OBJECT_DATA"
 
     addon_utils.disable("pie_customizer", default_set=True)
     module = addon_utils.enable("pie_customizer", default_set=True, persistent=False)

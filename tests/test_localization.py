@@ -56,6 +56,50 @@ class LocalizationTest(unittest.TestCase):
                         ) and isinstance(keyword.value.value, str):
                             self.assertNotRegex(keyword.value.value, CYRILLIC)
 
+    def test_catalog_search_requests_text_edit_updates(self):
+        tree = ast.parse(
+            (ROOT / "pie_customizer" / "preferences.py").read_text(encoding="utf-8")
+        )
+        search_property = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "command_search"
+            and isinstance(node.annotation, ast.Call)
+        )
+        options = next(
+            keyword.value
+            for keyword in search_property.annotation.keywords
+            if keyword.arg == "options"
+        )
+        self.assertEqual(
+            {item.value for item in options.elts},
+            {"TEXTEDIT_UPDATE"},
+        )
+
+    def test_icon_search_requests_text_edit_updates(self):
+        tree = ast.parse(
+            (ROOT / "pie_customizer" / "operators.py").read_text(encoding="utf-8")
+        )
+        search_property = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "icon_search"
+            and isinstance(node.annotation, ast.Call)
+        )
+        options = next(
+            keyword.value
+            for keyword in search_property.annotation.keywords
+            if keyword.arg == "options"
+        )
+        self.assertEqual(
+            {item.value for item in options.elts},
+            {"TEXTEDIT_UPDATE"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

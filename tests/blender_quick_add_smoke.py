@@ -61,7 +61,7 @@ def main():
 
     module = addon_utils.enable("pie_customizer", default_set=True, persistent=False)
     assert module is not None
-    assert tuple(module.ADDON_VERSION) == (1, 1, 4)
+    assert tuple(module.ADDON_VERSION) == (1, 1, 5)
 
     from pie_customizer import availability, command_catalog, operators, quick_add, runtime
 

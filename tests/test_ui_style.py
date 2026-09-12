@@ -1,7 +1,9 @@
 import unittest
 
 from pie_customizer.ui_style import (
+    CATALOG_ACTION_HEIGHT,
     CATALOG_GRID_COLUMNS,
+    CATALOG_GROUP_HEADER_HEIGHT,
     CATALOG_MODE_HEIGHT,
     CATALOG_PAGE_SIZE,
     CATALOG_TOP_SPACING,
@@ -61,6 +63,11 @@ class UIStyleTest(unittest.TestCase):
         self.assertEqual(CATALOG_PAGE_SIZE, 12)
         self.assertEqual(CATALOG_PAGE_SIZE % CATALOG_GRID_COLUMNS, 0)
         self.assertEqual(CATALOG_PAGE_SIZE % 2, 0)
+
+    def test_catalog_action_groups_have_consistent_emphasis(self):
+        self.assertEqual(CATALOG_ACTION_HEIGHT, CATALOG_GROUP_HEADER_HEIGHT)
+        self.assertGreater(CATALOG_ACTION_HEIGHT, 1.0)
+        self.assertLess(CATALOG_ACTION_HEIGHT, SECTION_HEADER_HEIGHT)
 
     def test_section_headers_are_emphasized(self):
         self.assertEqual(SECTION_HEADER_HEIGHT, 1.2)

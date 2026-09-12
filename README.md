@@ -4,11 +4,11 @@ Build custom pie menus with any Blender buttons you need.
 
 Author: `cgPots`. License: `GPL-3.0-or-later`.
 
-## Pie Customizer 1.1.4
+## Pie Customizer 1.1.5
 
-Buttons captured from Blender's left toolbar now keep the concrete tool name
-and native toolbar icon instead of the generic `Set Tool by Name` label and
-play triangle. Existing generic toolbar slots are repaired automatically.
+The action catalog now has live search, compact two-column sections and
+subgroups, clearer result counts, and useful fallbacks when a query has no
+matches in the selected subgroup or section.
 
 ## Features
 
@@ -50,8 +50,8 @@ play triangle. Existing generic toolbar slots are repaired automatically.
 - Configure all eight standard pie directions.
 - View nested custom menus as a clean, indented hierarchy. A shared submenu can
   appear under multiple parents while remaining one synchronized menu.
-- Browse and search Blender's built-in icons with paged navigation and automatic
-  icon suggestions in Quick Add.
+- Browse and search Blender's built-in icons with the same compact, paged picker
+  in settings and Quick Add, with automatic icon suggestions before selection.
 - Use the automatic English interface or Russian translation based on Blender's
   interface language.
 - Add operator, property, menu, or separator slots.
@@ -89,7 +89,7 @@ library-specific and are not included in this portable built-in-node catalog.
 
 ## Installation
 
-Pie Customizer supports Blender 4.2 and newer. Version 1.1.4 was tested in
+Pie Customizer supports Blender 4.2 and newer. Version 1.1.5 was tested in
 Blender 4.2 LTS, 4.5 LTS, and 5.2 LTS.
 
 See [`BLENDER_VERSION_AUDIT.md`](BLENDER_VERSION_AUDIT.md) for the detailed
@@ -97,7 +97,7 @@ compatibility and test notes.
 
 Install the published Blender Extension archive:
 
-`pie_customizer-1.1.4.zip`
+`pie_customizer-1.1.5.zip`
 
 In Blender, open `Edit > Preferences > Add-ons`, choose `Install from Disk...`,
 and select the ZIP without unpacking it.
