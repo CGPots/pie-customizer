@@ -18,7 +18,7 @@ class RecordingLayout:
     def separator(self):
         self.entries.append(("SEPARATOR", None))
 
-    def operator(self, operator_id, text, icon):
+    def operator(self, operator_id, text, icon, **kwargs):
         properties = SimpleNamespace()
         self.entries.append((operator_id, properties, text, icon))
         return properties

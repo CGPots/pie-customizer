@@ -8,7 +8,8 @@ from dataclasses import replace
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, StringProperty
 
-from . import runtime
+from . import runtime, slot_transfer
+from .radial_layout import radial_preferences_rows, is_radial, radial_slot_visible, next_radial_position
 from .action_parser import parse_operator_command
 from .availability import mode_label
 from .command_catalog import (
@@ -76,6 +77,7 @@ CATALOG_MODE_ITEMS = {
         ("FAVORITES", "Избранное", "Сохранённые действия", "HEART", 3),
         ("NESTED", "Вложенное меню", "Открыть другое созданное круговое меню", "MENU_PANEL", 4),
         ("CUSTOM", "Своя команда", "Ручная настройка действия", "PREFERENCES", 5),
+        ("PANELS", "Панели Blender", "Открыть панель возле курсора", "MENU_PANEL", 6),
     ),
     "EN": (
         ("POPULAR", "Popular", "Curated popular commands", "SOLO_ON", 0),
@@ -84,8 +86,24 @@ CATALOG_MODE_ITEMS = {
         ("FAVORITES", "Favorites", "Saved actions", "HEART", 3),
         ("NESTED", "Nested Menu", "Open another custom pie menu", "MENU_PANEL", 4),
         ("CUSTOM", "Custom Command", "Configure an action manually", "PREFERENCES", 5),
+        ("PANELS", "Blender Panels", "Open a panel near the cursor", "MENU_PANEL", 6),
     ),
 }
+
+NESTED_STYLE_ITEMS = {
+    "RU": (("PIE", "Pie", "Открыть следующий круг"), ("MENU", "Список", "Открыть вложенный список")),
+    "EN": (("PIE", "Pie", "Open the next pie"), ("MENU", "List", "Open a nested list")),
+}
+
+
+def _nested_style_items(self, context):
+    return NESTED_STYLE_ITEMS[effective_language(context)]
+
+
+def _panel_editor_items(self, context):
+    from .panel_actions import EDITOR_ITEMS
+    return EDITOR_ITEMS[effective_language(context)]
+
 
 CATALOG_BROWSE_MODE_ITEMS = {
     "RU": (
@@ -567,6 +585,8 @@ def _draw_custom_action_editor(layout, prefs, slot) -> None:
         "OPERATOR": "operator_help",
         "PROPERTY": "property_help",
         "MENU": "menu_help",
+        "PIE": "pie_help",
+        "PANEL": "panel_help",
     }.get(slot.slot_type)
     if help_key:
         draw_space(layout, SPACING_MEDIUM)
@@ -574,6 +594,7 @@ def _draw_custom_action_editor(layout, prefs, slot) -> None:
 
 
 def _draw_nested_menu_actions(layout, prefs, active_menu) -> None:
+    layout.prop(prefs, "nested_menu_style", text=t(prefs, "nested_open_as"), expand=True)
     targets = tuple(
         menu
         for menu in prefs.pie_menus
@@ -601,7 +622,7 @@ def _draw_nested_menu_actions(layout, prefs, active_menu) -> None:
         assign.tooltip = f"{t(prefs, 'nested_menu_description')}: {target.name}"
         assign.command = runtime.menu_id_for(target)
         assign.icon = "MENU_PANEL"
-        assign.slot_type = "MENU"
+        assign.slot_type = prefs.nested_menu_style
         assign.operator_context = "INVOKE_DEFAULT"
 
 
@@ -645,7 +666,7 @@ def _active_hierarchy_entry_changed(prefs, context) -> None:
         prefs,
         prefs.menu_hierarchy_entries[index].menu_uid,
     )
-    if menu_index is not None:
+    if menu_index is not None and prefs.active_menu_index != menu_index:
         prefs.active_menu_index = menu_index
 
 
@@ -706,7 +727,8 @@ def _sync_menu_hierarchy_entries(prefs) -> None:
             ),
             0,
         )
-    prefs.active_hierarchy_index = selected_index
+    if prefs.active_hierarchy_index != selected_index:
+        prefs.active_hierarchy_index = selected_index
 
 
 def _draw_menus_content(layout, prefs) -> None:
@@ -726,30 +748,69 @@ def _draw_menus_content(layout, prefs) -> None:
     menu_buttons.operator("pie_customizer.duplicate_menu", text="", icon="DUPLICATE")
     menu_buttons.operator("pie_customizer.remove_menu", text="", icon="TRASH")
 
-    if prefs.pie_menus:
-        draw_space(layout, SPACING_TIGHT)
-        apply_row = layout.row(align=True)
-        apply_row.operator("pie_customizer.rebuild", text=t(prefs, "apply"), icon="CHECKMARK")
-        draw_space(layout, SPACING_SMALL)
-        layout.label(text=t(prefs, "apply_help"), icon="INFO")
-    else:
+    if not prefs.pie_menus:
         draw_space(layout, SPACING_SMALL)
         layout.label(text=t(prefs, "empty_state"), icon="INFO")
+    _draw_apply_status(layout, prefs)
 
 
 def _draw_slots_content(layout, prefs, context, menu) -> None:
     """Draw the selected slot and the action catalog below it."""
 
-    workspace_shell, slot = _draw_slot_workspace(layout, prefs, menu)
+    workspace_shell, slot = _draw_slot_workspace(layout, prefs, menu, context)
     _draw_catalog_content(workspace_shell, prefs, context, menu, slot)
 
 
-def _draw_slot_workspace(layout, prefs, menu):
-    """Draw the direction grid and controls for the active pie slot."""
+def _draw_slot_workspace(layout, prefs, menu, context=None):
+    """Keep the native eight-position grid beside its selected-slot settings."""
 
     workspace_shell = layout.column()
-    workspace = workspace_shell.split(factor=0.46)
+    stacked = is_radial(menu)
+    workspace = workspace_shell.column() if stacked else workspace_shell.split(factor=0.45)
     position_box = workspace.column()
+    _draw_position_grid(position_box, prefs, menu)
+    if stacked:
+        draw_space(workspace, SPACING_MEDIUM)
+    details_box = workspace.column()
+    slot = menu.slots[int(menu.active_slot_position)]
+    _draw_slot_inspector(details_box, prefs, menu, slot)
+    return workspace_shell, slot
+
+
+def _draw_position_grid(position_box, prefs, menu):
+    if is_radial(menu):
+        visible = {i for i, slot in enumerate(menu.slots) if radial_slot_visible(slot)}
+        rows = radial_preferences_rows(menu)
+        for positions in rows:
+            remaining = position_box.row(align=True)
+            consumed = 0.0
+            for index, (width, position) in enumerate(positions):
+                if index + 1 < len(positions):
+                    split = remaining.split(factor=width / (1.0 - consumed), align=True)
+                    button = split.row(align=True)
+                    remaining = split.row(align=True)
+                else:
+                    button = remaining
+                consumed += width
+                button.scale_y = PIE_BUTTON_HEIGHT
+                if position == "ADD":
+                    button.alignment = "CENTER"
+                    if next_radial_position(menu) is not None:
+                        button.operator("pie_customizer.add_radial_slot", text="", icon="ADD").menu_uid = menu.uid
+                    button.operator_context = "INVOKE_DEFAULT"
+                    button.operator("pie_customizer.radial_editor", text="", icon="GREASEPENCIL").menu_uid = menu.uid
+                elif position in visible:
+                    slot = menu.slots[position]
+                    assigned = slot.slot_type != "SEPARATOR" and bool(slot.command.strip())
+                    icons = ({"icon": "HIDE_ON"} if assigned and not slot.enabled else
+                             runtime.icon_draw_kwargs(slot.icon, slot.tool_icon) if assigned else {"icon": "NONE"})
+                    op = button.operator("pie_customizer.select_slot",
+                        text=slot.label or slot.command or t(prefs, "empty_slot"),
+                        depress=str(position) == menu.active_slot_position, **icons)
+                    op.position, op.menu_uid = str(position), menu.uid
+                else:
+                    button.label(text="")
+        return
     for row_index, position_row in enumerate(POSITION_GRID):
         position_grid = position_box.grid_flow(
             row_major=True,
@@ -759,58 +820,79 @@ def _draw_slot_workspace(layout, prefs, menu):
             align=False,
         )
         for position in position_row:
-            cell = position_grid.row(align=True)
-            cell.scale_y = PIE_BUTTON_HEIGHT
+            cell = position_grid.column(align=True)
             if position is None:
-                cell.alignment = "CENTER"
-                cell.label(text=PIE_DIRECTION_ARROWS[menu.active_slot_position])
+                centre = cell.row()
+                centre.alignment = "CENTER"
+                centre.scale_y = PIE_BUTTON_HEIGHT
+                centre.label(text=PIE_DIRECTION_ARROWS.get(menu.active_slot_position, ""))
                 continue
             candidate = menu.slots[int(position)]
             is_assigned = candidate.slot_type != "SEPARATOR" and bool(candidate.command.strip())
-            button_text = candidate.label if is_assigned and candidate.label else t(prefs, "empty_slot")
-            button_icon = runtime.safe_icon(candidate.icon) if is_assigned else "NONE"
+            button_text = (candidate.label or candidate.command) if is_assigned else t(prefs, "empty_slot")
+            button = cell.row(align=True)
+            button.scale_y = PIE_BUTTON_HEIGHT
             if is_assigned and not candidate.enabled:
-                select = cell.operator(
-                    "pie_customizer.select_slot",
-                    text=button_text,
-                    icon=button_icon,
-                    emboss=False,
-                )
-                select.position = position
+                icon_kwargs = {"icon": "HIDE_ON"}
             else:
-                cell.prop_enum(
-                    menu,
-                    "active_slot_position",
-                    position,
-                    text=button_text,
-                    icon=button_icon,
-                )
+                icon_kwargs = runtime.icon_draw_kwargs(candidate.icon, candidate.tool_icon) if is_assigned else {"icon": "NONE"}
+            select = button.operator(
+                "pie_customizer.select_slot", text=button_text,
+                depress=position == menu.active_slot_position,
+                **icon_kwargs,
+            )
+            select.position = position
+            select.menu_uid = menu.uid
         if row_index + 1 < len(POSITION_GRID):
             draw_space(position_box, SPACING_SMALL)
 
-    slot = menu.slots[int(menu.active_slot_position)]
-    details_region = workspace.row()
-    details_region.separator(type="SPACE")
-    details_box = details_region.column()
+
+def _draw_slot_inspector(details_box, prefs, menu, slot):
     if slot.slot_type == "SEPARATOR":
-        details_box.label(text=t(prefs, "empty_position"), icon="INFO")
-    else:
-        controls = details_box.row(align=True)
-        controls.prop(slot, "enabled", text="")
-        controls.prop(slot, "label", text="")
-        choose_icon = controls.operator(
-            "pie_customizer.choose_slot_icon",
-            text="",
-            **(
-                runtime.icon_draw_kwargs(slot.icon, slot.tool_icon)
-                if slot.tool_icon or runtime.safe_icon(slot.icon) != "NONE"
-                else {"icon": "IMAGE_DATA"}
-            ),
+        row = details_box.row()
+        row.label(text=t(prefs, "empty_position"), icon="INFO")
+        if is_radial(menu) and slot.radial_visible:
+            clear = row.operator("pie_customizer.clear_slot", text="", icon="TRASH")
+            clear.menu_uid, clear.slot_position = menu.uid, menu.active_slot_position
+        return
+    action_row = details_box.row(align=True)
+    toggle = action_row.row(align=True)
+    toggle.alignment = "LEFT"
+    toggle.prop(slot, "enabled", text="")
+    action_row.separator(factor=0.5, type="SPACE")
+    controls = action_row.row(align=True)
+    choose_icon = controls.operator(
+        "pie_customizer.choose_slot_icon",
+        text="",
+        **(
+            runtime.icon_draw_kwargs(slot.icon, slot.tool_icon)
+            if slot.tool_icon or runtime.safe_icon(slot.icon) != "NONE"
+            else {"icon": "IMAGE_DATA"}
+        ),
+    )
+    choose_icon.menu_uid = menu.uid
+    choose_icon.slot_position = menu.active_slot_position
+    choose_icon.quick_add_session = ""
+    controls.prop(slot, "label", text="")
+
+    action_row.separator(factor=0.35, type="SPACE")
+    tools = action_row.row(align=True)
+    tools.alignment = "LEFT"
+    transfers = tools.row(align=True)
+    transfers.enabled = bool(slot.command.strip())
+    transfers.operator_context = "INVOKE_DEFAULT"
+    for operation, icon in (("COPY", "DUPLICATE"), ("MOVE", "FORWARD"), ("SWAP", "ARROW_LEFTRIGHT")):
+        transfer = transfers.operator(
+            "pie_customizer.transfer_slot", text="", icon=icon,
         )
-        choose_icon.menu_uid = menu.uid
-        choose_icon.slot_position = menu.active_slot_position
-        choose_icon.quick_add_session = ""
-        controls.operator("pie_customizer.clear_slot", text="", icon="TRASH")
+        transfer.operation = operation
+        transfer.source_menu_uid = menu.uid
+        transfer.source_position = menu.active_slot_position
+        transfer.destination_menu_uid = menu.uid
+        transfer.replace_existing = False
+    clear = tools.operator("pie_customizer.clear_slot", text="", icon="TRASH")
+    clear.menu_uid = menu.uid
+    clear.slot_position = menu.active_slot_position
 
     if (
         prefs.catalog_mode != "CUSTOM"
@@ -826,7 +908,16 @@ def _draw_slot_workspace(layout, prefs, menu):
         configure.menu_uid = menu.uid
         configure.slot_position = menu.active_slot_position
 
-    return workspace_shell, slot
+
+def _draw_apply_status(layout, prefs):
+    """Apply is registration refresh, not a promise of deferred edits or disk saving."""
+    draw_space(layout, SPACING_TIGHT)
+    row = layout.row(align=True)
+    row.operator("pie_customizer.rebuild", text=t(prefs, "apply"), icon="CHECKMARK")
+    if slot_transfer.can_undo_transfer(prefs):
+        row.operator("pie_customizer.undo_slot_transfer", text=t(prefs, "editor_undo"), icon="LOOP_BACK")
+    draw_space(layout, SPACING_SMALL)
+    layout.label(text=t(prefs, "apply_help"), icon="INFO")
 
 
 def _draw_catalog_content(workspace_shell, prefs, context, menu, slot) -> None:
@@ -1016,6 +1107,13 @@ def _draw_catalog_content(workspace_shell, prefs, context, menu, slot) -> None:
                 prefs,
                 filter_broad_category(favorite_actions, prefs.catalog_section),
             )
+    elif prefs.catalog_mode == "PANELS":
+        from .panel_actions import discover_panel_actions
+        catalog_box.prop(prefs, "panel_editor", text=t(prefs, "panel_editor"))
+        catalog_box.prop(prefs, "command_search", text="", icon="VIEWZOOM")
+        catalog_box.label(text=t(prefs, "panel_help"), icon="INFO")
+        browser_actions = filter_actions(discover_panel_actions(prefs.panel_editor), prefs.command_search,
+                                         rank_matches=bool(prefs.command_search.strip()))
     elif prefs.catalog_mode == "NESTED":
         _draw_nested_menu_actions(catalog_box, prefs, menu)
     elif prefs.catalog_mode == "CUSTOM":
@@ -1118,6 +1216,9 @@ class PC_UL_PieMenuList(bpy.types.UIList):
             icon="KEY_HLT",
         )
         capture.menu_uid = menu.uid
+        if menu.key:
+            clear = shortcut_row.operator("pie_customizer.clear_shortcut", text="", icon="X")
+            clear.menu_uid = menu.uid
 
 
 class PC_AddonPreferences(bpy.types.AddonPreferences):
@@ -1125,6 +1226,8 @@ class PC_AddonPreferences(bpy.types.AddonPreferences):
 
     pie_menus: CollectionProperty(type=PC_PieMenu)  # type: ignore
     active_menu_index: IntProperty(default=0)  # type: ignore
+    nested_menu_style: EnumProperty(items=_nested_style_items, default=0)  # type: ignore
+    panel_editor: EnumProperty(items=_panel_editor_items, default=0, update=_reset_catalog_page)  # type: ignore
     menu_hierarchy_entries: CollectionProperty(  # type: ignore
         type=PC_MenuHierarchyEntry,
         options={"HIDDEN", "SKIP_SAVE"},

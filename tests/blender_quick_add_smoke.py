@@ -32,7 +32,7 @@ class RecordingLayout:
     def separator(self):
         self.entries.append(("SEPARATOR", None))
 
-    def operator(self, operator_id, text, icon):
+    def operator(self, operator_id, text, icon, **kwargs):
         properties = SimpleNamespace()
         self.entries.append((operator_id, properties, text, icon))
         return properties
@@ -61,7 +61,7 @@ def main():
 
     module = addon_utils.enable("pie_customizer", default_set=True, persistent=False)
     assert module is not None
-    assert tuple(module.ADDON_VERSION) == (1, 1, 5)
+    assert tuple(module.ADDON_VERSION) == (1, 1, 6)
 
     from pie_customizer import availability, command_catalog, operators, quick_add, runtime
 
@@ -529,7 +529,7 @@ def main():
         "TEXT_EDITOR": "show_word_wrap",
         "CONSOLE": "font_size",
         "INFO": "show_report_info",
-        "OUTLINER": "use_sort_alpha",
+        "OUTLINER": "show_restrict_column_select",
         "PROPERTIES": "use_pin_id",
         "FILE_BROWSER": "show_region_toolbar",
         "SPREADSHEET": "use_filter",

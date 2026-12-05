@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 
 from pie_customizer.ui_style import (
     CATALOG_ACTION_HEIGHT,
@@ -20,6 +21,7 @@ from pie_customizer.ui_style import (
     draw_section_header,
     draw_space,
     draw_subsection_divider,
+    editor_uses_stacked_layout,
     inset_layout,
 )
 
@@ -48,6 +50,17 @@ class FakeLayout:
 
 
 class UIStyleTest(unittest.TestCase):
+    def test_editor_stacks_in_narrow_or_scaled_regions(self):
+        def context(width, scale=1.0):
+            return SimpleNamespace(
+                region=SimpleNamespace(width=width),
+                preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=scale)),
+            )
+        self.assertTrue(editor_uses_stacked_layout(None))
+        self.assertTrue(editor_uses_stacked_layout(context(680)))
+        self.assertFalse(editor_uses_stacked_layout(context(1040)))
+        self.assertTrue(editor_uses_stacked_layout(context(1040, 1.5)))
+
     def test_spacing_scale_is_ordered(self):
         self.assertLess(SPACING_TIGHT, SPACING_SMALL)
         self.assertLess(SPACING_SMALL, SPACING_MEDIUM)

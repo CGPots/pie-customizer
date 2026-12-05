@@ -14,6 +14,11 @@ from .command_catalog import SEARCH_ACTIONS
 from .ui_style import CATALOG_PAGE_SIZE
 
 
+# Blender's menu caption differs from its RNA operator name (Select Axis).
+# Keep the command/identity intact and index both names, including old presets.
+OPERATOR_SEARCH_ALIASES = {"mesh.select_axis": "Side of Active Select Axis по сторону активного"}
+
+
 @dataclass(frozen=True)
 class BrowserAction:
     token: str
@@ -1467,6 +1472,9 @@ def _discover_operator_actions(
                     actions.extend(modifier_actions)
                     continue
 
+            search_terms = f"{search_terms} {OPERATOR_SEARCH_ALIASES.get(operator_id, '')}".strip()
+            if operator_id == "mesh.select_axis":
+                label = "Side of Active"
             actions.append(
                 BrowserAction(
                     token=f"OPERATOR:{operator_id}",
@@ -1789,7 +1797,8 @@ def _search_fields(action: BrowserAction) -> _SearchFields:
         item_id=_normalize_search_text(action.item_id),
         operator_name=_normalize_search_text(action.item_id.rsplit(".", 1)[-1]),
         metadata=_normalize_search_text(
-            f"{action.description} {action.search_terms}"
+            f"{action.description} {action.search_terms} "
+            f"{OPERATOR_SEARCH_ALIASES.get(action.command.partition('(')[0].strip(), '')}"
         ),
         technical_ids=tuple(technical_ids),
     )

@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -37,7 +38,16 @@ def _blender_path(explicit: str) -> str:
 
 
 def _run(*command: str) -> None:
-    subprocess.run(command, cwd=ROOT, check=True)
+    if "--background" not in command:
+        subprocess.run(command, cwd=ROOT, check=True)
+        return
+    with tempfile.TemporaryDirectory(prefix="pie-release-") as directory:
+        env = os.environ.copy()
+        for kind in ("CONFIG", "SCRIPTS", "EXTENSIONS"):
+            path = Path(directory) / kind.lower()
+            path.mkdir()
+            env[f"BLENDER_USER_{kind}"] = str(path)
+        subprocess.run(command, cwd=ROOT, check=True, env=env)
 
 
 def _write_checksum(archive: Path) -> Path:
@@ -81,6 +91,8 @@ def main() -> int:
             blender,
             "--background",
             "--factory-startup",
+            "--python-exit-code",
+            "1",
             "--python",
             "tests/blender_release_smoke.py",
             "--",

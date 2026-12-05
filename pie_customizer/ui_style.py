@@ -17,6 +17,7 @@ SECTION_SIDE_PADDING = 0.5
 SECTION_BOTTOM_SPACING = 0.65
 SECTION_BUTTON_HEIGHT = 1.25
 PIE_BUTTON_HEIGHT = 1.4
+EDITOR_STACK_WIDTH = 860
 CATALOG_MODE_HEIGHT = 1.35
 
 PIE_DIRECTION_ARROWS = {
@@ -29,6 +30,16 @@ PIE_DIRECTION_ARROWS = {
     "6": "↙",
     "7": "↘",
 }
+
+
+def editor_uses_stacked_layout(context) -> bool:
+    """Keep inspector labels readable in narrow or UI-scaled Preferences regions."""
+    region = getattr(context, "region", None)
+    if region is None:
+        return True
+    system = getattr(getattr(context, "preferences", None), "system", None)
+    scale = max(float(getattr(system, "ui_scale", 1.0)), 0.5)
+    return region.width / scale < EDITOR_STACK_WIDTH
 
 
 def draw_space(layout, factor: float) -> None:

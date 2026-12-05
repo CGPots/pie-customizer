@@ -19,7 +19,7 @@ VALID_KEYMAP_CONTEXTS = {
     "CUSTOM",
 }
 VALID_EVENT_VALUES = set(EVENT_VALUE_IDS)
-VALID_SLOT_TYPES = {"SEPARATOR", "OPERATOR", "PROPERTY", "MENU"}
+VALID_SLOT_TYPES = {"SEPARATOR", "OPERATOR", "PROPERTY", "MENU", "PANEL", "PIE"}
 VALID_OPERATOR_CONTEXTS = {"INVOKE_DEFAULT", "EXEC_DEFAULT"}
 
 
@@ -56,6 +56,8 @@ def _normalize_menu(item, index: int) -> dict:
 
     return {
         "uid": _text(item.get("uid", "")),
+        "display_mode": _enum(item.get("display_mode", "NATIVE"),
+                              {"NATIVE", "RADIAL_12"}, f"pie_menus[{index}].display_mode"),
         "enabled": _boolean(item.get("enabled", True), f"pie_menus[{index}].enabled"),
         "name": _text(item.get("name", "")),
         "mode_filter_enabled": mode_filter_enabled,
@@ -78,7 +80,7 @@ def _normalize_menu(item, index: int) -> dict:
         "shift": _boolean(item.get("shift", False), f"pie_menus[{index}].shift"),
         "alt": _boolean(item.get("alt", False), f"pie_menus[{index}].alt"),
         "oskey": _boolean(item.get("oskey", False), f"pie_menus[{index}].oskey"),
-        "slots": [_normalize_slot(slot, index, slot_index) for slot_index, slot in enumerate(slots[:8])],
+        "slots": [_normalize_slot(slot, index, slot_index) for slot_index, slot in enumerate(slots[:12])],
     }
 
 
@@ -96,6 +98,7 @@ def _normalize_slot(item, menu_index: int, slot_index: int) -> dict:
         except ValueError as exc:
             raise ValueError(f"Invalid value for {path}.command: {exc}") from exc
     return {
+        "radial_visible": _boolean(item.get("radial_visible", False), f"{path}.radial_visible"),
         "enabled": _boolean(item.get("enabled", default_enabled), f"{path}.enabled"),
         "label": _text(item.get("label", "")),
         "icon": _text(item.get("icon", "NONE")) or "NONE",

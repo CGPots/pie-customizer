@@ -1,0 +1,12 @@
+Blender interface icons
+Copyright Blender Authors. Licensed under GPL-2.0-or-later, distributed here
+under GPL-3.0-or-later together with Pie Customizer (see ../LICENSE.txt).
+
+Source: https://github.com/blender/blender/tree/v4.5.0/release/datafiles/icons_svg
+blender_icons.bin is a ZIP archive containing the original SVG sources and
+64 x 64 straight-alpha RGBA rasterizations. Names identify Blender icon enums.
+The build script is tools/build_radial_icons.py in the Pie Customizer repository.
+Rendered using sharp, preserving aspect ratio and transparency. No artwork edits.
+
+Toolbar icons are read from the running Blender installation's .dat geometry
+files at runtime and are not redistributed in this bundle.

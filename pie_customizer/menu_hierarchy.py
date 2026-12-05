@@ -40,7 +40,7 @@ def build_menu_hierarchy(
         for slot in getattr(menu, "slots", ()):
             if not getattr(slot, "enabled", False):
                 continue
-            if getattr(slot, "slot_type", "") != "MENU":
+            if getattr(slot, "slot_type", "") not in {"MENU", "PIE"}:
                 continue
             child_index = index_by_id.get(getattr(slot, "command", "").strip())
             if child_index is None or child_index == parent_index:
@@ -62,12 +62,13 @@ def build_menu_hierarchy(
         ancestor_path: tuple[int, ...],
     ) -> None:
         current_path = ancestor_path + (index,)
+        already_expanded = index in covered_indices
         covered_indices.add(index)
 
         children = [
             child_index
             for child_index in referenced_children[index]
-            if child_index not in current_path
+            if not already_expanded and child_index not in current_path
         ]
         rows.append(
             MenuHierarchyRow(
@@ -81,6 +82,8 @@ def build_menu_hierarchy(
             )
         )
         for child_index in children:
+            # Keep a shared menu selectable under each parent, but expand its
+            # descendants only once. Return links otherwise multiply paths.
             append_rows(
                 child_index,
                 depth + 1,

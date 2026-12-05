@@ -53,7 +53,7 @@ def main() -> None:
             importlib.invalidate_caches()
             module = addon_utils.enable(MODULE_NAME, default_set=True, persistent=False)
             assert module is not None
-            assert module.ADDON_VERSION == (1, 1, 5)
+            assert module.ADDON_VERSION == (1, 1, 6)
 
             prefs = bpy.context.preferences.addons[MODULE_NAME].preferences
             assert len(prefs.pie_menus) == 0
@@ -66,6 +66,29 @@ def main() -> None:
             assert bpy.ops.pie_customizer.rebuild() == {"FINISHED"}
 
             runtime = importlib.import_module(f"{MODULE_NAME}.runtime")
+            assert runtime.has_applied_configuration(prefs)
+            assert hasattr(bpy.ops.pie_customizer, "clear_shortcut")
+            assert hasattr(bpy.ops.pie_customizer, "open_panel")
+            assert hasattr(bpy.ops.pie_customizer, "open_pie")
+            assert hasattr(bpy.ops.pie_customizer, "show_navigated_pie")
+            assert hasattr(bpy.ops.pie_customizer, "edit_pie_menu")
+            assert hasattr(bpy.ops.pie_customizer, "edit_pie_button")
+            assert 'command_search' in bpy.ops.pie_customizer.edit_pie_button.get_rna_type().properties
+            panel_actions = importlib.import_module(f"{MODULE_NAME}.panel_actions")
+            assert any(action.command == "VIEW3D_PT_view3d_cursor"
+                       for action in panel_actions.discover_panel_actions())
+            assert panel_actions.cancel_pending_popups in bpy.app.handlers.load_pre
+            assert any(action.command == "NODE_PT_overlay"
+                       for action in panel_actions.discover_panel_actions("NODE_EDITOR"))
+            for operator in ('preview_menu', 'radial_menu', 'radial_editor', 'radial_demo'):
+                try:
+                    getattr(bpy.ops.pie_customizer, operator).get_rna_type()
+                except (AttributeError, RuntimeError, KeyError):
+                    pass
+                else:
+                    raise AssertionError(f'Experimental operator registered: {operator}')
+            assert hasattr(bpy.ops.pie_customizer, "transfer_slot")
+            assert hasattr(bpy.ops.pie_customizer, "undo_slot_transfer")
             quick_add = importlib.import_module(f"{MODULE_NAME}.quick_add")
             discovery = importlib.import_module(f"{MODULE_NAME}.discovery")
             command_catalog = importlib.import_module(
@@ -297,6 +320,9 @@ def main() -> None:
                 view.use_translate_tooltips = original_translate_tooltips
         finally:
             addon_utils.disable(MODULE_NAME, default_set=True)
+            if "panel_actions" in locals():
+                assert not panel_actions._PENDING_POPUPS
+                assert panel_actions.cancel_pending_popups not in bpy.app.handlers.load_pre
             if "quick_add" in locals():
                 assert not quick_add._node_context_menu_types
                 assert not quick_add._sculpt_context_panel_types

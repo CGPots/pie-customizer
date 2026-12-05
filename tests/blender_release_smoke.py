@@ -176,7 +176,8 @@ def main() -> None:
         for items in preferences.CATALOG_BROWSE_MODE_ITEMS.values()
         for item in items
     )
-    assert "pie_customizer.rebuild" not in empty_preferences.layout.operator_ids
+    # Apply stays below the list, including after deleting the final menu.
+    assert "pie_customizer.rebuild" in empty_preferences.layout.operator_ids
     assert "pie_customizer.import_preset" in empty_preferences.layout.operator_ids
     assert "pie_customizer.export_preset" in empty_preferences.layout.operator_ids
 

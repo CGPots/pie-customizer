@@ -9,6 +9,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 
 from .availability import MODE_FILTER_ITEMS
 from .localization import effective_language
+from .radial_layout import RADIAL_POSITION_ITEMS, is_radial
 from .shortcuts import EVENT_VALUE_ITEMS
 
 
@@ -18,14 +19,19 @@ SLOT_TYPE_ITEMS = {
         ("OPERATOR", "Оператор", "Запустить оператор Blender, например object.delete()", "NONE", 1),
         ("PROPERTY", "Свойство", "Переключить или установить свойство Blender", "NONE", 2),
         ("MENU", "Меню", "Открыть другое меню Blender по bl_idname", "NONE", 3),
+        ("PANEL", "Панель", "Открыть панель Blender возле курсора", "NONE", 4),
+        ("PIE", "Круговое меню", "Закрыть текущее меню и открыть другое pie menu", "NONE", 5),
     ),
     "EN": (
         ("SEPARATOR", "Separator", "Leave this pie position empty", "NONE", 0),
         ("OPERATOR", "Operator", "Run a Blender operator such as object.delete()", "NONE", 1),
         ("PROPERTY", "Property", "Toggle or set a Blender property", "NONE", 2),
         ("MENU", "Menu", "Open another Blender menu by bl_idname", "NONE", 3),
+        ("PANEL", "Panel", "Open a Blender panel near the cursor", "NONE", 4),
+        ("PIE", "Pie Menu", "Close this menu and open another pie menu", "NONE", 5),
     ),
 }
+
 
 SLOT_POSITION_ITEMS = (
     ("0", "Left", ""),
@@ -37,6 +43,17 @@ SLOT_POSITION_ITEMS = (
     ("6", "Bottom Left", ""),
     ("7", "Bottom Right", ""),
 )
+
+def slot_position_items(self, context):
+    return RADIAL_POSITION_ITEMS if is_radial(self) else SLOT_POSITION_ITEMS
+
+
+def _display_mode_changed(self, context):
+    from . import runtime
+    runtime.ensure_menu_shape(self)
+    if not is_radial(self) and self.get("active_slot_position", 0) >= 8:
+        self.active_slot_position = "0"
+
 
 KEYMAP_CONTEXT_ITEMS = (
     ("VIEW_3D", "3D View", "3D Viewport window"),
@@ -163,6 +180,7 @@ class PC_MenuHierarchyEntry(bpy.types.PropertyGroup):
 
 
 class PC_PieSlot(bpy.types.PropertyGroup):
+    radial_visible: BoolProperty(default=False, options={"HIDDEN"})  # type: ignore
     enabled: BoolProperty(name="Enabled", description="Show this slot in the pie menu", default=False)  # type: ignore
     label: StringProperty(name="Label", description="Button text in the pie menu", default="")  # type: ignore
     icon: StringProperty(name="Icon", description="Built-in Blender icon name, such as MESH_CUBE", default="NONE")  # type: ignore
@@ -188,10 +206,29 @@ class PC_PieSlot(bpy.types.PropertyGroup):
     )
 
 
+def _menu_name_get(self):
+    # Keep the existing RNA storage key so saved preferences remain compatible.
+    return self.get("name", "Custom Pie")
+
+
+def _menu_name_set(self, value):
+    previous = _menu_name_get(self)
+    self["name"] = value
+    if value != previous and self.uid:
+        from . import runtime
+        runtime.rename_menu_references(self, previous)
+
+
 class PC_PieMenu(bpy.types.PropertyGroup):
+    display_mode: EnumProperty(
+        name="Menu Layout",
+        items=(("NATIVE", "Native · 8", "Standard Blender pie menu"),
+               ("RADIAL_12", "Experimental · 12", "Twelve buttons in 3D View; click to select")),
+        default="NATIVE", update=_display_mode_changed,
+    )  # type: ignore
     uid: StringProperty(name="ID", default="")  # type: ignore
     enabled: BoolProperty(name="Enabled", description="Register this pie menu and its shortcut", default=True)  # type: ignore
-    name: StringProperty(name="Name", description="Pie menu name", default="Custom Pie")  # type: ignore
+    name: StringProperty(name="Name", description="Pie menu name", get=_menu_name_get, set=_menu_name_set)  # type: ignore
     mode_filter_enabled: BoolProperty(  # type: ignore
         name="Limit by Mode",
         description="Show this pie menu only in the selected Blender modes",
@@ -223,8 +260,8 @@ class PC_PieMenu(bpy.types.PropertyGroup):
     active_slot_position: EnumProperty(  # type: ignore
         name="Position",
         description="Position of the slot inside the pie menu",
-        items=SLOT_POSITION_ITEMS,
-        default="0",
+        items=slot_position_items,
+        default=0,
     )
 
 

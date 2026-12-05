@@ -1,14 +1,19 @@
 # Pie Customizer
 
+**1.1.6** — native eight-position menus.
+See the [release notes](next_release/RELEASE_NOTES.md) and
+[validation report](next_release/VALIDATION_1.1.6.md). The twelve-button experiment
+is retained in the source tree but disabled and excluded from the stable package.
+
 Build custom pie menus with any Blender buttons you need.
 
 Author: `cgPots`. License: `GPL-3.0-or-later`.
 
-## Pie Customizer 1.1.5
+## Pie Customizer 1.1.6
 
-The action catalog now has live search, compact two-column sections and
-subgroups, clearer result counts, and useful fallbacks when a query has no
-matches in the selected subgroup or section.
+Active-state highlighting, chained pie menus, compatible Blender panels, shortcut
+clearing, reliable menu renaming and a compact eight-button editor. Preferences
+no longer trigger redundant redraws. Side of Active is searchable by its menu name.
 
 ## Features
 
@@ -54,7 +59,9 @@ matches in the selected subgroup or section.
   in settings and Quick Add, with automatic icon suggestions before selection.
 - Use the automatic English interface or Russian translation based on Blender's
   interface language.
-- Add operator, property, menu, or separator slots.
+- Add operator, property, menu, panel, custom pie, or separator slots.
+- Highlight supported active modes, viewport shading and on/off controls.
+- Clear a shortcut without deleting its menu.
 - Import and export menu presets as JSON.
 - Validate imported Property actions against supported Blender RNA roots and
   reject Preferences or arbitrary Python-attribute traversal.
@@ -89,15 +96,15 @@ library-specific and are not included in this portable built-in-node catalog.
 
 ## Installation
 
-Pie Customizer supports Blender 4.2 and newer. Version 1.1.5 was tested in
-Blender 4.2 LTS, 4.5 LTS, and 5.2 LTS.
+Pie Customizer supports Blender 4.2 and newer. Version 1.1.6 was tested on
+macOS ARM64 with Blender 4.2.21 LTS, 4.5.11 LTS, and 5.3.0 Release Candidate.
+See the [1.1.6 validation report](next_release/VALIDATION_1.1.6.md) for coverage
+and limitations.
 
-See [`BLENDER_VERSION_AUDIT.md`](BLENDER_VERSION_AUDIT.md) for the detailed
-compatibility and test notes.
-
-Install the published Blender Extension archive:
-
-`pie_customizer-1.1.5.zip`
+Download a published extension ZIP from [GitHub Releases](https://github.com/CGPots/pie-customizer/releases).
+Version 1.1.6 is being prepared for release; until it is published, the latest
+public download remains 1.1.5. Developers can build `pie_customizer-1.1.6.zip`
+from this source tree with `python3 tools/build_release.py`.
 
 In Blender, open `Edit > Preferences > Add-ons`, choose `Install from Disk...`,
 and select the ZIP without unpacking it.
@@ -176,9 +183,9 @@ action. Blender's Preferences UI does not provide reliable drag-and-drop between
 arbitrary controls, so click-based assignment is more predictable.
 
 Blender's native pie layout has eight directions. To add more actions, create a
-second menu and assign it through `Nested Menu`. Its populated buttons open in
-a compact list near the selected direction while the original pie remains
-visible. Nested levels can continue further.
+second menu and assign it as a custom pie button to open another circular menu
+with a Back action. Child menus do not need their own shortcuts. Regular nested
+menus can still open as compact lists. Nested levels can continue further.
 
 Test shortcuts in the editor selected in `Shortcut Area`. While the Preferences
 window is focused, the target editor keymap may not receive the event. Press

@@ -18,6 +18,7 @@ from .discovery import (
 )
 from .localization import t
 from .model import SLOT_POSITION_ITEMS
+from .radial_layout import RADIAL_ORDER, RADIAL_POSITION_ITEMS, is_radial, slot_count
 from .quick_add_data import (
     context_space_type,
     format_property_command,
@@ -691,7 +692,7 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
         items=_menu_items,
     )  # type: ignore
     new_menu_name: StringProperty(name="New Menu Name")  # type: ignore
-    slot_position: EnumProperty(name="Direction", items=SLOT_POSITION_ITEMS, default="0")  # type: ignore
+    slot_position: EnumProperty(name="Direction", items=SLOT_POSITION_ITEMS + tuple(item for item in RADIAL_POSITION_ITEMS if int(item[0]) >= 8), default="0")  # type: ignore
     replace_existing: BoolProperty(name="Replace Existing Action", default=False)  # type: ignore
     slot_icon: EnumProperty(
         name="Icon",
@@ -829,7 +830,11 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
 
         draw_space(layout, SPACING_MEDIUM)
         layout.label(text=t(prefs, "quick_add_direction"))
-        for position_row in _DIRECTION_GRID:
+        direction_grid = (
+            tuple(tuple(str(i) for i in RADIAL_ORDER[n:n+3]) for n in range(0, 12, 3))
+            if is_radial(target) else _DIRECTION_GRID
+        )
+        for position_row in direction_grid:
             position_grid = layout.grid_flow(
                 row_major=True,
                 columns=3,
@@ -841,9 +846,11 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
                 cell = position_grid.row(align=True)
                 if position is None:
                     cell.alignment = "CENTER"
-                    cell.label(text=PIE_DIRECTION_ARROWS[self.slot_position])
+                    cell.label(text=PIE_DIRECTION_ARROWS.get(self.slot_position, ""))
                     continue
                 button_text, button_icon = _direction_button_content(prefs, target, position)
+                if is_radial(target):
+                    button_text = f"{RADIAL_ORDER.index(int(position)) + 1:02d} · {button_text}"
                 cell.prop_enum(
                     self,
                     "slot_position",
@@ -900,6 +907,13 @@ class PC_OT_QuickAddOperator(bpy.types.Operator):
             previous_shortcut = _snapshot_menu_shortcut(menu)
 
         runtime.ensure_menu_shape(menu)
+        if int(self.slot_position) >= slot_count(menu):
+            if created_index is not None:
+                prefs.pie_menus.remove(created_index)
+            prefs.active_menu_index = previous_active_index
+            self.report({"WARNING"}, t(prefs, "slot_transfer_missing"))
+            self._release_icon_browser_session()
+            return {"CANCELLED"}
         slot = menu.slots[int(self.slot_position)]
         if _slot_is_assigned(slot) and not self.replace_existing:
             if created_index is not None:
@@ -1099,7 +1113,8 @@ def _slot_for(menu, position):
     if menu is None:
         return None
     runtime.ensure_menu_shape(menu)
-    return menu.slots[int(position)]
+    index = int(position)
+    return menu.slots[index] if 0 <= index < slot_count(menu) else None
 
 
 def _position_is_occupied(menu, position):

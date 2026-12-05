@@ -16,6 +16,8 @@ from .action_parser import (
     validate_property_path,
 )
 from .localization import t
+from .editor_state import MenuApplicationState
+from .radial_layout import is_radial, slot_count
 from .model import KEYMAP_CONTEXT_GROUPS, KEYMAP_CONTEXTS
 from .preset import normalize_preset_items
 from .quick_add_data import SUPPORTED_RNA_PROPERTY_TYPES
@@ -26,6 +28,7 @@ ADDON_ID = __package__ or "pie_customizer"
 _dynamic_menu_classes: list[type[bpy.types.Menu]] = []
 _dynamic_keymaps: list[tuple[bpy.types.KeyMap, bpy.types.KeyMapItem]] = []
 _builtin_icon_names: set[str] | None = None
+_menu_application_state = MenuApplicationState()
 LOGGER = logging.getLogger(__name__)
 
 _TOOL_ICON_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
@@ -109,6 +112,8 @@ def ensure_initial_preferences():
 def ensure_menu_shape(menu_config):
     _ensure_menu_uid(menu_config)
     _ensure_slots(menu_config)
+    if not is_radial(menu_config) and menu_config.get("active_slot_position", 0) >= 8:
+        menu_config.active_slot_position = "0"
 
 
 def initialize_empty_menu(menu_config):
@@ -119,6 +124,7 @@ def initialize_empty_menu(menu_config):
 
 
 def clear_slot(slot):
+    slot.radial_visible = False
     slot.enabled = False
     slot.label = ""
     slot.icon = "NONE"
@@ -861,15 +867,58 @@ def migrate_generic_toolbar_actions(menu_config) -> int:
     return updated
 
 
+def rename_menu_references(menu, previous_name):
+    """Follow renamed targets without replacing deliberately customized labels."""
+    prefs = get_preferences()
+    if prefs is None:
+        return
+    target_id = menu_id_for(menu)
+    for parent in prefs.pie_menus:
+        for slot in parent.slots:
+            if (slot.slot_type in {"MENU", "PIE"} and slot.command.strip() == target_id
+                    and slot.label == previous_name):
+                slot.label = menu.name
+    # Full native registration (including Blender's cached menu title) is
+    # refreshed by Apply, along with the other pending menu settings.
+
+
+def clear_menu_shortcut(menu):
+    """Remove only this menu's installed bindings; retain its registered menus."""
+    prefs = get_preferences()
+    was_applied = _menu_application_state.has_applied_configuration(prefs)
+    remaining, errors = [], []
+    for keymap, item in _dynamic_keymaps:
+        matches = ((item.idname == "wm.call_menu_pie"
+                    and item.properties.name == menu_id_for(menu))
+                   or (item.idname == "pie_customizer.radial_menu"
+                       and item.properties.menu_uid == menu.uid))
+        if not matches:
+            remaining.append((keymap, item))
+            continue
+        try:
+            keymap.keymap_items.remove(item)
+        except Exception as exc:
+            remaining.append((keymap, item))
+            errors.append(str(exc))
+    _dynamic_keymaps[:] = remaining
+    if not errors:
+        menu.key = ""
+        menu.ctrl = menu.shift = menu.alt = menu.oskey = False
+        if was_applied:
+            _menu_application_state.mark_applied(prefs)
+    return errors
+
+
 def rebuild_dynamic_menus(context=None):
-    unregister_dynamic_menus()
+    errors = unregister_dynamic_menus()
+    if errors:
+        return errors
     prefs = get_preferences(context)
     if prefs is None:
         return []
 
-    wm = bpy.context.window_manager
-    keyconfig = wm.keyconfigs.addon
-    errors = []
+    wm = (context or bpy.context).window_manager
+    keyconfig = wm.keyconfigs.addon if wm is not None else None
 
     for menu_config in prefs.pie_menus:
         ensure_menu_shape(menu_config)
@@ -904,12 +953,14 @@ def rebuild_dynamic_menus(context=None):
             for menu_class in (menu_cls, list_menu_cls):
                 bpy.utils.register_class(menu_class)
                 registered_classes.append(menu_class)
-        except Exception:
+        except Exception as exc:
             LOGGER.exception("Failed to register dynamic menu %s", menu_id)
+            errors.append(f"{menu_config.name}: {t(prefs, 'dynamic_menu_failed')}: {exc}")
             for menu_class in reversed(registered_classes):
                 try:
                     bpy.utils.unregister_class(menu_class)
                 except Exception:
+                    _dynamic_menu_classes.append(menu_class)
                     LOGGER.debug(
                         "Dynamic menu rollback could not unregister %s",
                         menu_class.__name__,
@@ -918,32 +969,63 @@ def rebuild_dynamic_menus(context=None):
             continue
 
         _dynamic_menu_classes.extend(registered_classes)
-        if keyconfig and menu_config.key.strip():
+        if menu_config.key.strip() and keyconfig is None:
+            errors.append(f"{menu_config.name}: {t(prefs, 'keyconfig_unavailable')}")
+        elif menu_config.key.strip():
             error = _register_keymap(keyconfig, menu_config, menu_id)
             if error:
                 errors.append(error)
 
+    if not errors:
+        _menu_application_state.mark_applied(prefs)
     return errors
 
 
+def has_pending_changes(prefs) -> bool:
+    """Whether Apply is needed to refresh registered menus and shortcuts.
+
+    This does not imply a transactional draft: registered menus read action
+    labels, icons and commands directly from preferences at draw time.
+    """
+    return _menu_application_state.has_pending_changes(prefs)
+
+
+def has_applied_configuration(prefs) -> bool:
+    """Whether the current configuration was successfully applied this session.
+
+    This says nothing about Blender's separate Save Preferences operation.
+    """
+    return _menu_application_state.has_applied_configuration(prefs)
+
+
 def unregister_dynamic_menus():
+    _menu_application_state.reset()
+    prefs = get_preferences()
+    errors = []
+    remaining_keymaps = []
     for keymap, keymap_item in _dynamic_keymaps:
         try:
             keymap.keymap_items.remove(keymap_item)
-        except Exception:
+        except Exception as exc:
+            remaining_keymaps.append((keymap, keymap_item))
+            errors.append(f"{t(prefs, 'dynamic_keymap_cleanup_failed')}: {exc}")
             LOGGER.debug("Could not remove a dynamic keymap item", exc_info=True)
-    _dynamic_keymaps.clear()
+    _dynamic_keymaps[:] = remaining_keymaps
 
+    remaining_classes = []
     for menu_cls in reversed(_dynamic_menu_classes):
         try:
             bpy.utils.unregister_class(menu_cls)
-        except Exception:
+        except Exception as exc:
+            remaining_classes.append(menu_cls)
+            errors.append(f"{t(prefs, 'dynamic_menu_cleanup_failed')}: {exc}")
             LOGGER.debug(
                 "Could not unregister dynamic menu %s",
                 menu_cls.__name__,
                 exc_info=True,
             )
-    _dynamic_menu_classes.clear()
+    _dynamic_menu_classes[:] = reversed(remaining_classes)
+    return errors
 
 
 def menu_id_for(menu_config) -> str:
@@ -973,6 +1055,43 @@ def menu_config_for_id(prefs, menu_id: str):
         if menu_id_for(menu_config) == menu_id:
             return menu_config
     return None
+
+
+def pie_menu_error(identifier, context):
+    from .radial_layout import is_radial
+    menu = menu_config_for_id(get_preferences(context), identifier)
+    if menu is not None:
+        if not menu.enabled or not menu_matches_context(menu, context):
+            return "pie_unavailable"
+        if is_radial(menu):
+            if (context.area is None or context.area.type != "VIEW_3D"
+                    or context.region is None or context.region.type != "WINDOW"):
+                return "pie_wrong_editor"
+            return ""
+    cls = bpy.types.Menu.bl_rna_get_subclass_py(identifier)
+    if cls is None:
+        return "pie_missing"
+    try:
+        if hasattr(cls, "poll") and not cls.poll(context):
+            return "pie_unavailable"
+    except Exception:
+        return "pie_unavailable"
+    return ""
+
+
+def schedule_pie_menu(identifier, context, navigation_path=""):
+    from .panel_actions import schedule_popup
+
+    def open_pie(current_context):
+        if pie_menu_error(identifier, current_context):
+            return
+        menu = menu_config_for_id(get_preferences(current_context), identifier)
+        if menu is not None:
+            bpy.ops.pie_customizer.show_navigated_pie("INVOKE_DEFAULT", menu_uid=menu.uid,
+                                                    navigation_path=navigation_path)
+        else:
+            bpy.ops.wm.call_menu_pie("INVOKE_DEFAULT", name=identifier)
+    schedule_popup(context, open_pie)
 
 
 def keymap_tuples(menu_config):
@@ -1168,6 +1287,7 @@ def serialize_menus(prefs) -> list[dict]:
         data.append(
             {
                 "uid": menu.uid,
+                "display_mode": menu.display_mode,
                 "enabled": menu.enabled,
                 "name": menu.name,
                 "mode_filter_enabled": menu.mode_filter_enabled,
@@ -1184,6 +1304,7 @@ def serialize_menus(prefs) -> list[dict]:
                 "oskey": menu.oskey,
                 "slots": [
                     {
+                        "radial_visible": slot.radial_visible,
                         "enabled": slot.enabled,
                         "label": slot.label,
                         "icon": slot.icon,
@@ -1211,6 +1332,7 @@ def load_menus(prefs, items: Iterable[dict], replace: bool):
     for item in normalized:
         menu = prefs.pie_menus.add()
         menu.uid = item.get("uid") or _new_uid()
+        menu.display_mode = item.get("display_mode", "NATIVE")
         menu.enabled = bool(item.get("enabled", True))
         menu.name = item.get("name", t(prefs, "custom_pie"))
         menu.mode_filter_enabled = bool(item.get("mode_filter_enabled", False))
@@ -1227,8 +1349,11 @@ def load_menus(prefs, items: Iterable[dict], replace: bool):
         menu.oskey = bool(item.get("oskey", False))
         _ensure_slots(menu)
 
-        for index, slot_data in enumerate(item.get("slots", [])[:8]):
+        for index, slot_data in enumerate(item.get("slots", [])[:12]):
+            while len(menu.slots) <= index:
+                menu.slots.add()
             slot = menu.slots[index]
+            slot.radial_visible = bool(slot_data.get("radial_visible", False))
             slot.enabled = bool(slot_data.get("enabled", True))
             slot.label = slot_data.get("label", "Action")
             slot.icon = slot_data.get("icon", "NONE")
@@ -1310,6 +1435,8 @@ def _register_keymap(keyconfig, menu_config, menu_id: str):
     registered = []
     try:
         for keymap_name, space_type, region_type in keymap_tuples(menu_config):
+            if is_radial(menu_config) and space_type not in {"VIEW_3D", "EMPTY"}:
+                raise ValueError("The experimental ring requires a 3D View shortcut")
             keymap = keyconfig.keymaps.get(keymap_name)
             if keymap is None:
                 keymap = keyconfig.keymaps.new(
@@ -1319,7 +1446,7 @@ def _register_keymap(keyconfig, menu_config, menu_id: str):
                 )
 
             keymap_item = keymap.keymap_items.new(
-                "wm.call_menu_pie",
+                "pie_customizer.radial_menu" if is_radial(menu_config) else "wm.call_menu_pie",
                 key_type,
                 menu_config.event_value,
                 ctrl=menu_config.ctrl,
@@ -1327,7 +1454,10 @@ def _register_keymap(keyconfig, menu_config, menu_id: str):
                 alt=menu_config.alt,
                 oskey=menu_config.oskey,
             )
-            keymap_item.properties.name = menu_id
+            if is_radial(menu_config):
+                keymap_item.properties.menu_uid = menu_config.uid
+            else:
+                keymap_item.properties.name = menu_id
             keymap_item.active = True
             registered.append((keymap, keymap_item))
     except Exception as exc:
@@ -1352,16 +1482,37 @@ def _make_menu_draw(menu_uid: str):
     def draw(self, context):
         prefs = get_preferences(context)
         menu_config = _find_menu_by_uid(prefs, menu_uid) if prefs else None
-        pie = self.layout.menu_pie()
         if menu_config is None:
-            pie.label(text=t(prefs, "pie_not_found"), icon="ERROR")
+            self.layout.label(text=t(prefs, "pie_not_found"), icon="ERROR")
             return
-
-        _ensure_slots(menu_config)
-        for slot in menu_config.slots[:8]:
-            _draw_slot(pie, slot, context)
+        draw_navigated_pie(self.layout, menu_config, context, (menu_uid,))
 
     return draw
+
+
+def draw_navigated_pie(layout, menu, context, route):
+    from .navigation import back_position, route_json
+    prefs = get_preferences(context)
+    _ensure_slots(menu)
+    pie = layout.menu_pie()
+    parent = _find_menu_by_uid(prefs, route[-2]) if len(route) > 1 else None
+    parent_id = menu_id_for(parent) if parent is not None else ""
+    position = back_position(menu.slots[:8], parent_id) if parent is not None else None
+
+    def back(row):
+        row.operator_context = "INVOKE_DEFAULT"
+        op = row.operator("pie_customizer.open_pie", text=t(prefs, "navigation_back"), icon="BACK")
+        op.menu_id, op.navigation_path = parent_id, route_json(route)
+
+    for index, slot in enumerate(menu.slots[:8]):
+        if index == position:
+            back(pie)
+        elif index == 7 and position == -1:
+            column = pie.column(align=True)
+            _draw_slot(column, slot, context, route)
+            back(column.row())
+        else:
+            _draw_slot(pie, slot, context, route)
 
 
 def _make_menu_poll(menu_uid: str):
@@ -1385,7 +1536,7 @@ def _make_menu_list_draw(menu_uid: str):
     return draw
 
 
-def _draw_slot(layout, slot, context):
+def _draw_slot(layout, slot, context, route=()):
     if not slot.enabled or slot.slot_type == "SEPARATOR":
         layout.separator()
         return
@@ -1412,7 +1563,8 @@ def _draw_slot(layout, slot, context):
                 operator.operator_context = slot.operator_context
                 operator.tooltip = brush_action_description(slot.command)
                 return
-            operator = layout.operator(parsed.operator_id, text=label, **icon_kwargs)
+            operator = layout.operator(parsed.operator_id, text=label,
+                                       depress=slot_is_active(slot, context, parsed), **icon_kwargs)
             for name, value in parsed.kwargs.items():
                 setattr(operator, name, value)
             return
@@ -1426,6 +1578,21 @@ def _draw_slot(layout, slot, context):
             operator.command = slot.command
             operator.operator_context = slot.operator_context
             return
+
+    if slot.slot_type == "PIE":
+        layout.operator_context = "INVOKE_DEFAULT"
+        operator = layout.operator("pie_customizer.open_pie", text=label, **icon_kwargs)
+        operator.menu_id = slot.command.strip()
+        if route:
+            from .navigation import route_json
+            operator.navigation_path = route_json(route)
+        return
+
+    if slot.slot_type == "PANEL":
+        layout.operator_context = "INVOKE_DEFAULT"
+        operator = layout.operator("pie_customizer.open_panel", text=label, **icon_kwargs)
+        operator.panel_id = slot.command.strip()
+        return
 
     if slot.slot_type == "MENU":
         menu_id = slot.command.strip()
@@ -1442,6 +1609,7 @@ def _draw_slot(layout, slot, context):
     operator = layout.operator(
         "pie_customizer.run_action",
         text=label,
+        depress=slot_is_active(slot, context),
         **icon_kwargs,
     )
     operator.action_type = slot.slot_type
@@ -1450,12 +1618,82 @@ def _draw_slot(layout, slot, context):
     operator.context_space_type = slot.context_space_type
 
 
+def _property_is_active(path, context, value=None, has_value=False):
+    """Read supported RNA state without invoking an operator or writing data."""
+    path = validate_property_path(path)
+    path = _LEGACY_PROPERTY_PATHS.get(path, path)
+    owner, attribute = _resolve_property_owner(path, context)
+    prop = _rna_property_descriptor(owner, attribute)
+    if prop is None or prop.type not in {"BOOLEAN", "ENUM"} or getattr(prop, "is_array", False):
+        return False
+    current = getattr(owner, attribute)
+    if not has_value:
+        return prop.type == "BOOLEAN" and current is True
+    if prop.type == "BOOLEAN":
+        return isinstance(value, bool) and current == value
+    return isinstance(value, (str, set)) and current == value
+
+
+def slot_is_active(slot, context, parsed=None):
+    """Recognize explicit stateful actions; unknown commands stay unhighlighted.
+
+    Read on every menu draw so external shortcuts and changes in another editor
+    never leave a cached selection behind. Do not infer state from button labels.
+    """
+    if not slot.enabled:
+        return False
+    try:
+        if slot.slot_type == "PROPERTY":
+            required = getattr(slot, "context_space_type", "")
+            if required and getattr(context.space_data, "type", "") != required:
+                return False
+            prop = parse_property_command(slot.command)
+            return _property_is_active(prop.path, context, prop.value, prop.has_value)
+        if slot.slot_type != "OPERATOR":
+            return False
+        parsed = parsed or parse_operator_command(normalize_operator_command(slot.command))
+        op, args = parsed.operator_id, parsed.kwargs
+        if op == "object.mode_set":
+            obj = context.active_object
+            return obj is not None and obj.mode == args.get("mode", "OBJECT")
+        mode_toggles = {
+            "object.editmode_toggle": "EDIT",
+            "object.posemode_toggle": "POSE",
+            "sculpt.sculptmode_toggle": "SCULPT",
+            "paint.vertex_paint_toggle": "VERTEX_PAINT",
+            "paint.weight_paint_toggle": "WEIGHT_PAINT",
+            "paint.texture_paint_toggle": "TEXTURE_PAINT",
+        }
+        if op in mode_toggles:
+            obj = context.active_object
+            return obj is not None and obj.mode == mode_toggles[op]
+        if op in {"wm.context_toggle", "wm.context_set_boolean", "wm.context_set_enum"}:
+            path = "context." + args.get("data_path", "")
+            if op == "wm.context_toggle":
+                return _property_is_active(path, context)
+            if "value" in args:
+                return _property_is_active(path, context, args["value"], True)
+        if op == "view3d.toggle_xray" and context.space_data.type == "VIEW_3D":
+            view, obj = context.space_data, context.active_object
+            mode = obj.mode if obj is not None else "OBJECT"
+            if mode == "POSE" or (mode == "WEIGHT_PAINT" and context.pose_object is not None):
+                return bool(view.overlay.show_xray_bone)
+            if view.shading.type == "WIREFRAME":
+                return bool(view.shading.show_xray_wireframe)
+            return bool(view.shading.show_xray)
+    except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError, KeyError):
+        # Missing objects, editor-specific paths and unsupported imported actions
+        # must not prevent the rest of a menu from being drawn.
+        return False
+    return False
+
+
 def draw_menu_as_list(layout, menu_config, context):
     prefs = get_preferences(context)
     _ensure_slots(menu_config)
     visible_slots = tuple(
         slot
-        for slot in menu_config.slots[:8]
+        for slot in menu_config.slots[:slot_count(menu_config)]
         if slot.enabled and slot.slot_type != "SEPARATOR"
     )
     if not visible_slots:
@@ -1582,10 +1820,10 @@ def _ensure_menu_uid(menu_config):
 
 
 def _ensure_slots(menu_config):
-    while len(menu_config.slots) < 8:
+    while len(menu_config.slots) < slot_count(menu_config):
         menu_config.slots.add()
-    while len(menu_config.slots) > 8:
-        menu_config.slots.remove(len(menu_config.slots) - 1)
+    # Retain extra actions when switching back to native mode.
+    # They become visible again when the twelve-button ring is selected.
 
 
 def _new_uid() -> str:

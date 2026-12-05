@@ -1,4 +1,4 @@
-# Pie Customizer 1.1.5
+# Pie Customizer 1.1.6
 
 ## Tagline
 
@@ -42,6 +42,12 @@ macOS. If you use Windows or Linux, testing feedback and reports of any
 platform-specific issues are very welcome.
 
 ## Highlights
+
+- Highlight supported active modes, viewport shading and on/off controls.
+- Open another custom pie from a button, with a Back action for menu chains.
+- Add compatible Blender and add-on panels from their matching editors.
+- Clear shortcuts, preserve custom labels after menu renaming, and find Side of Active by name.
+- Copy, move and swap complete buttons in the compact eight-position editor.
 
 - Create and manage multiple custom pie menus.
 - Capture single-key and modifier shortcuts directly from the keyboard.

@@ -17,6 +17,21 @@ def menu(*slots):
 
 
 class MenuHierarchyTest(unittest.TestCase):
+    def test_pie_links_form_a_cycle_safe_tree(self):
+        menus = (menu(slot("child", slot_type="PIE")), menu(slot("root", slot_type="PIE")))
+        rows = build_menu_hierarchy(menus, ("root", "child"))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row.index for row in rows}, {0, 1})
+        self.assertEqual(sorted(row.depth for row in rows), [0, 1])
+
+    def test_interlinked_pies_do_not_expand_exponentially(self):
+        identifiers = tuple(f"menu-{i}" for i in range(10))
+        menus = tuple(menu(*(slot(target, slot_type="PIE") for target in identifiers
+                              if target != source)) for source in identifiers)
+        rows = build_menu_hierarchy(menus, identifiers)
+        self.assertEqual({row.index for row in rows}, set(range(10)))
+        self.assertLessEqual(len(rows), 100)
+
     def test_parent_and_two_children_use_indentation(self):
         menus = (
             menu(slot("menu-directions"), slot("menu-centers")),

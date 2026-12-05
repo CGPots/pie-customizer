@@ -19,6 +19,7 @@ from bpy.props import (
 )
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
+from .radial_layout import slot_count
 from . import runtime
 from .action_parser import parse_operator_command
 from .availability import (
@@ -289,6 +290,26 @@ class PC_OT_ConfigureMenuAvailability(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class PC_OT_ClearShortcut(bpy.types.Operator):
+    bl_idname = "pie_customizer.clear_shortcut"
+    bl_label = "Clear Shortcut"
+    bl_description = "Remove this menu's shortcut without deleting or disabling the menu"
+
+    menu_uid: StringProperty(default="")  # type: ignore
+
+    def execute(self, context):
+        prefs = runtime.get_preferences(context)
+        menu = _menu_by_uid(prefs, self.menu_uid) if prefs is not None else None
+        if menu is None:
+            return {"CANCELLED"}
+        errors = runtime.clear_menu_shortcut(menu)
+        if errors:
+            self.report({"WARNING"}, "; ".join(errors))
+            return {"CANCELLED"}
+        self.report({"INFO"}, t(prefs, "shortcut_cleared"))
+        return {"FINISHED"}
+
+
 class PC_OT_ConfigureShortcut(bpy.types.Operator):
     bl_idname = "pie_customizer.configure_shortcut"
     bl_label = "Shortcut Settings"
@@ -358,6 +379,9 @@ class PC_OT_ConfigureShortcut(bpy.types.Operator):
         capture.custom_keymap_name = self.custom_keymap_name
         capture.custom_space_type = self.custom_space_type
         capture.custom_region_type = self.custom_region_type
+        if menu is not None and menu.key:
+            clear = layout.operator("pie_customizer.clear_shortcut", text=t(prefs, "clear_shortcut"), icon="X")
+            clear.menu_uid = menu.uid
         layout.label(text=t(prefs, "shortcut_reassign_help"), icon="INFO")
 
     def execute(self, context):
@@ -898,16 +922,20 @@ class PC_OT_ClearSlot(bpy.types.Operator):
     bl_label = "Clear Position"
     bl_description = "Remove the action from the selected pie position"
 
+    menu_uid: StringProperty(default="", options={"SKIP_SAVE"})  # type: ignore
+    slot_position: StringProperty(default="", options={"SKIP_SAVE"})  # type: ignore
+
     def execute(self, context):
         prefs = runtime.get_preferences(context)
         if prefs is None or not prefs.pie_menus:
             self.report({"ERROR"}, t(prefs, "no_active_menu"))
             return {"CANCELLED"}
 
-        index = min(max(prefs.active_menu_index, 0), len(prefs.pie_menus) - 1)
-        menu = prefs.pie_menus[index]
-        runtime.ensure_menu_shape(menu)
-        slot = menu.slots[int(menu.active_slot_position)]
+        menu = _menu_by_uid(prefs, self.menu_uid) if self.menu_uid else _active_menu(prefs)
+        slot = _slot_by_position(menu, self.slot_position or (menu.active_slot_position if menu else ""))
+        if slot is None:
+            self.report({"ERROR"}, t(prefs, "no_active_menu"))
+            return {"CANCELLED"}
         runtime.clear_slot(slot)
         self.report({"INFO"}, t(prefs, "slot_cleared"))
         return {"FINISHED"}
@@ -916,14 +944,15 @@ class PC_OT_ClearSlot(bpy.types.Operator):
 class PC_OT_SelectSlot(bpy.types.Operator):
     bl_idname = "pie_customizer.select_slot"
     bl_label = "Select Position"
-    bl_description = "Select a disabled position for editing"
+    bl_description = "Select this position for editing, without running its action"
 
     position: StringProperty(default="0")  # type: ignore
+    menu_uid: StringProperty(default="", options={"SKIP_SAVE"})  # type: ignore
 
     def execute(self, context):
         prefs = runtime.get_preferences(context)
-        menu = _active_menu(prefs)
-        if menu is None or self.position not in {str(index) for index in range(8)}:
+        menu = _menu_by_uid(prefs, self.menu_uid) if self.menu_uid else _active_menu(prefs)
+        if menu is None or self.position not in {str(index) for index in range(slot_count(menu))}:
             return {"CANCELLED"}
         menu.active_slot_position = self.position
         return {"FINISHED"}
@@ -1142,7 +1171,7 @@ def _menu_by_uid(prefs, uid: str):
 
 
 def _slot_by_position(menu, position: str):
-    if menu is None or position not in {str(index) for index in range(8)}:
+    if menu is None or position not in {str(index) for index in range(slot_count(menu))}:
         return None
     runtime.ensure_menu_shape(menu)
     return menu.slots[int(position)]
@@ -1592,6 +1621,52 @@ class PC_OT_Symmetrize(bpy.types.Operator):
         return bpy.ops.sculpt.symmetrize("EXEC_DEFAULT")
 
 
+class PC_OT_OpenPie(bpy.types.Operator):
+    bl_idname = "pie_customizer.open_pie"
+    bl_label = "Open Pie Menu"
+    bl_description = "Close this menu and open the selected pie menu"
+
+    menu_id: StringProperty(default="")  # type: ignore
+    navigation_path: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})  # type: ignore
+
+    def execute(self, context):
+        identifier = self.menu_id.strip()
+        error = runtime.pie_menu_error(identifier, context)
+        if error:
+            self.report({"WARNING"}, t(runtime.get_preferences(context), error))
+            return {"CANCELLED"}
+        runtime.schedule_pie_menu(identifier, context, self.navigation_path)
+        return {"FINISHED"}
+
+
+class PC_OT_OpenPanel(bpy.types.Operator):
+    bl_idname = "pie_customizer.open_panel"
+    bl_label = "Open Panel"
+    bl_description = "Open a registered Blender panel near the cursor"
+
+    panel_id: StringProperty(default="")  # type: ignore
+
+    def execute(self, context):
+        from .panel_actions import panel_error, schedule_panel_popup
+        identifier = self.panel_id.strip()
+        error = panel_error(identifier, context)
+        if error:
+            message = t(runtime.get_preferences(context), error)
+            if error == "panel_wrong_editor":
+                from .panel_actions import registered_panels, EDITOR_LABELS
+                panel = registered_panels().get(identifier)
+                if panel is not None:
+                    message += ": " + EDITOR_LABELS[panel.bl_space_type][0]
+            self.report({"WARNING"}, message)
+            return {"CANCELLED"}
+        try:
+            schedule_panel_popup(identifier, context)
+            return {"FINISHED"}
+        except (RuntimeError, TypeError) as exc:
+            self.report({"WARNING"}, f"{t(runtime.get_preferences(context), 'panel_unavailable')}: {exc}")
+            return {"CANCELLED"}
+
+
 class PC_OT_RunAction(bpy.types.Operator):
     bl_idname = "pie_customizer.run_action"
     bl_label = "Run Pie Menu Action"
@@ -1705,6 +1780,7 @@ CLASSES = (
     PC_OT_RebuildPieMenus,
     PC_OT_ConfigureMenuAvailability,
     PC_OT_ConfigureShortcut,
+    PC_OT_ClearShortcut,
     PC_OT_CaptureShortcut,
     PC_OT_AssignBrowserAction,
     PC_OT_ToggleFavorite,
@@ -1723,6 +1799,8 @@ CLASSES = (
     PC_OT_DynamicTopologyToggle,
     PC_OT_Symmetrize,
     PC_OT_RunAction,
+    PC_OT_OpenPanel,
+    PC_OT_OpenPie,
     PC_OT_ExportPreset,
     PC_OT_ImportPreset,
 )

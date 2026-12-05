@@ -35,6 +35,16 @@ from pie_customizer import discovery
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_side_of_active_search_also_finds_legacy_select_axis_favorites(self):
+        action = BrowserAction(
+            token="OPERATOR:mesh.select_axis", kind="OPERATOR", item_id="mesh.select_axis",
+            group="mesh", label="Select Axis", description="Select along an axis",
+            command="mesh.select_axis()", icon="NONE", slot_type="OPERATOR",
+        )
+        for query in ("Side of Active", "Select Axis", "mesh.select_axis"):
+            with self.subTest(query=query):
+                self.assertEqual(filter_actions((action,), query), (action,))
+
     def test_group_labels_cover_every_known_icon_group(self):
         known_groups = set(GROUP_ICONS)
         self.assertTrue(known_groups.issubset(GROUP_LABELS["RU"]))

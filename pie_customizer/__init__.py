@@ -1,12 +1,12 @@
 """Pie Customizer - custom pie menu builder for Blender."""
 
-ADDON_VERSION = (1, 1, 5)
+ADDON_VERSION = (1, 1, 6)
 
 bl_info = {
     "name": "Pie Customizer",
     "description": "Build custom pie menus with any buttons you choose.",
     "author": "cgPots",
-    "version": ADDON_VERSION,
+    "version": (1, 1, 6),
     "blender": (4, 2, 0),
     "category": "Interface",
 }
@@ -23,38 +23,51 @@ if bpy is not None:
         availability,
         command_catalog,
         discovery,
+        direct_edit,
+        editor_state,
         localization,
         menu_hierarchy,
+        navigation,
         model,
         operator_parameters,
+        panel_actions,
         operators,
         preset,
         preferences,
         quick_add,
         quick_add_data,
         runtime,
+        radial_layout,
         shortcuts,
+        slot_transfer,
         ui_style,
     )
 
     if _needs_reload:
         import importlib
 
+        panel_actions.unregister_handlers()
         for module in (
+            radial_layout,
             availability,
             command_catalog,
             discovery,
+            navigation,
+            editor_state,
             localization,
             menu_hierarchy,
             shortcuts,
             model,
             operator_parameters,
+            panel_actions,
             operators,
             preset,
             preferences,
             quick_add_data,
             quick_add,
             runtime,
+            slot_transfer,
+            direct_edit,
             ui_style,
         ):
             importlib.reload(module)
@@ -63,6 +76,8 @@ if bpy is not None:
         *model.CLASSES,
         *preferences.CLASSES,
         *operators.CLASSES,
+        *slot_transfer.CLASSES,
+        *direct_edit.CLASSES,
         *quick_add.CLASSES,
     )
 else:
@@ -81,10 +96,12 @@ def register():
             bpy.utils.register_class(cls)
             registered_classes.append(cls)
 
+        panel_actions.register_handlers()
         quick_add.register_context_menu()
         runtime.ensure_initial_preferences()
         runtime.rebuild_dynamic_menus()
     except Exception:
+        panel_actions.unregister_handlers()
         quick_add.unregister_context_menu()
         for cls in reversed(registered_classes):
             try:
@@ -102,6 +119,9 @@ def unregister():
     if bpy is None:
         return
 
+    panel_actions.unregister_handlers()
+    slot_transfer.reset_transfer_history()
+    direct_edit.reset_command_drafts()
     quick_add.unregister_context_menu()
     runtime.unregister_dynamic_menus()
 
