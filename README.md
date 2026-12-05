@@ -102,9 +102,9 @@ See the [1.1.6 validation report](next_release/VALIDATION_1.1.6.md) for coverage
 and limitations.
 
 Download a published extension ZIP from [GitHub Releases](https://github.com/CGPots/pie-customizer/releases).
-Version 1.1.6 is being prepared for release; until it is published, the latest
-public download remains 1.1.5. Developers can build `pie_customizer-1.1.6.zip`
-from this source tree with `python3 tools/build_release.py`.
+The latest stable release is [1.1.6](https://github.com/CGPots/pie-customizer/releases/tag/v1.1.6).
+Download `pie_customizer-1.1.6.zip` from its assets. Developers can also build
+the extension from this source tree with `python3 tools/build_release.py`.
 
 In Blender, open `Edit > Preferences > Add-ons`, choose `Install from Disk...`,
 and select the ZIP without unpacking it.
